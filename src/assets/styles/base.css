@@ -1,0 +1,372 @@
+    html {
+      /* 阅读器进出时隐藏 body 滚动不会让整页横向跳动 */
+      scrollbar-gutter: stable;
+      /* 预见式返回平移书架时禁止横向溢出，避免 WebView 放大布局视口把 fixed 底栏推下屏幕 */
+      overflow-x: clip;
+    }
+
+    /* 阅读器打开时只锁根节点滚动。不要给 body 加 overflow:hidden：
+       body 一旦成为滚动容器，书架里的 position:sticky 侧栏/顶栏会失去吸顶，
+       退场动画期间先滚出视口再跳回来，看起来像组件闪没。 */
+    html.reader-scroll-locked {
+      overflow-y: hidden;
+      /* 书架宽度由 body 单独补偿，阅读器则占满窗口，避免右侧露出 gutter 底色。 */
+      scrollbar-gutter: auto;
+    }
+
+    /* 阅读器隐藏真实滚动条，但保留原来的可用宽度，避免退出时书架回流 */
+    html.reader-scroll-reserved body {
+      width: calc(100vw - var(--homura-reader-scrollbar-width, 0px));
+    }
+
+    /* 各 WebView 隐藏滚动条后的 gutter 宽度并不一致（WKWebView 会从
+       自定义 6px 回退到平台 17px），用实际布局宽度差补偿 fixed 按钮 */
+    html.reader-scroll-reserved .md-fab-pos {
+      right: calc(28px + var(--homura-reader-fab-offset, 0px));
+    }
+
+    @media (max-width: 899px) {
+      html.reader-scroll-reserved .md-fab-pos {
+        right: calc(18px + var(--homura-reader-fab-offset, 0px));
+      }
+    }
+
+    @media (min-width: 900px) {
+      html:has(.settings-transition-layer) {
+        overflow-y: hidden;
+        scrollbar-gutter: auto;
+      }
+    }
+
+    body {
+      background-color: var(--bg-canvas);
+      color: var(--fg-main);
+      min-height: 100vh;
+      overflow-x: clip;
+      overscroll-behavior-y: contain;
+      -webkit-font-smoothing: antialiased;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    #app {
+      min-height: 100vh;
+    }
+
+    .md-topbar-title {
+      margin: 0;
+      color: var(--md-on-surface);
+      font-size: 26px;
+      font-weight: 650;
+      letter-spacing: -0.025em;
+    }
+
+    @container (max-width: 599px) {
+      .md-topbar-title {
+        font-size: 22px;
+      }
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .md-topbar-title-enter-active {
+        transition:
+          opacity 180ms var(--md-ease-emphasized),
+          transform 180ms var(--md-ease-emphasized);
+      }
+
+      .md-topbar-title-leave-active {
+        transition:
+          opacity 120ms var(--md-ease-emphasized),
+          transform 120ms var(--md-ease-emphasized);
+      }
+
+      .md-topbar-title-enter-from {
+        opacity: 0;
+        transform: translate3d(-12px, 0, 0);
+      }
+
+      .md-topbar-title-leave-to {
+        opacity: 0;
+        transform: translate3d(12px, 0, 0);
+      }
+    }
+
+    /* 模糊层独立淡出，标题与工具控件保持清晰，不拦截下方交互。 */
+    .md-topbar-fade::before {
+      content: '';
+      position: absolute;
+      inset: 0 0 -12px;
+      z-index: -1;
+      pointer-events: none;
+      background: linear-gradient(
+        to bottom,
+        color-mix(in oklab, var(--md-surface-low) 72%, transparent),
+        color-mix(in oklab, var(--md-surface-low) 32%, transparent) 65%,
+        transparent
+      );
+      -webkit-backdrop-filter: blur(16px);
+      backdrop-filter: blur(16px);
+      -webkit-mask-image: linear-gradient(to bottom, var(--md-surface) 45%, transparent 100%);
+      mask-image: linear-gradient(to bottom, var(--md-surface) 45%, transparent 100%);
+    }
+
+    :root {
+      --library-topbar-height: 104px;
+      --homura-window-titlebar-inset: var(--homura-native-titlebar-height, 0px);
+      --homura-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--homura-android-safe-bottom, 0px));
+      --homura-z-mobile-nav: 40;
+      --homura-z-settings-detail: 49;
+    }
+
+    :root.native-fullscreen {
+      --homura-window-titlebar-inset: 0px;
+    }
+
+    .window-titlebar-drag-region {
+      position: fixed;
+      inset: 0 0 auto;
+      height: min(16px, var(--homura-window-titlebar-inset));
+      z-index: 51;
+    }
+
+    html:has(.library-header-bar) {
+      scroll-padding-block-start: var(--library-topbar-height);
+    }
+
+    /* macOS Tauri 的书架及桌面设置只在内容区滚动，侧栏、顶栏和背景装饰留在外壳。 */
+    html:has(.has-contained-shelf-scroll),
+    html:has(.has-contained-settings-scroll) {
+      overflow-y: hidden;
+      overscroll-behavior-y: none;
+      scrollbar-gutter: auto;
+    }
+
+    .has-contained-shelf-scroll,
+    .has-contained-settings-scroll {
+      --homura-sidenav-space: 252px;
+      position: relative;
+      flex: none;
+      height: 100vh;
+      height: 100dvh;
+      overflow: clip;
+    }
+
+    .has-contained-shelf-scroll:has(> .sidenav.is-collapsed),
+    .has-contained-settings-scroll:has(> .sidenav.is-collapsed) {
+      --homura-sidenav-space: 108px;
+    }
+
+    /* 浮动侧栏脱离 flex 挤压，保持右侧滚动容器宽度与右边缘恒定，避免 WebKit 切换时滚动条亚像素抖动。 */
+    .has-contained-shelf-scroll > .sidenav,
+    .has-contained-settings-scroll > .sidenav {
+      position: absolute;
+      inset: max(16px, var(--homura-window-titlebar-inset)) auto 16px 16px;
+      height: auto;
+      margin: 0;
+    }
+
+    .has-contained-settings-scroll > .library-main-column.is-settings {
+      width: 100%;
+      min-height: 0;
+      padding-inline-start: var(--homura-sidenav-space);
+      overflow-y: auto;
+      overscroll-behavior-y: contain;
+      background: var(--md-surface-low);
+      transition: padding-inline-start 240ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .has-contained-shelf-scroll .library-scroll {
+      width: 100%;
+      min-height: 0;
+      padding-inline-start: var(--homura-sidenav-space);
+      padding-block-start: var(--library-topbar-height);
+      scroll-padding-block-start: var(--library-topbar-height);
+      overflow-y: auto;
+      overscroll-behavior-y: none;
+      /* 阅读期间由 inert 挡住操作。WebKit 切到 hidden 会收走滚动槽位。 */
+      scrollbar-gutter: stable;
+      transition: padding-inline-start 240ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .has-contained-settings-scroll > .library-main-column.is-settings,
+      .has-contained-shelf-scroll .library-scroll {
+        transition: none;
+      }
+    }
+
+    /* 手机书架：整页固定外壳，只有内容列滚动。
+       顶栏 / 底栏 / FAB 都留在不滚动的外壳里，避开安卓 WebView 固定层的滚动抖动。 */
+    @media (max-width: 899px) {
+      :root {
+        --library-topbar-height: calc(88px + env(safe-area-inset-top));
+      }
+
+      html,
+      body {
+        height: 100%;
+        overflow: hidden;
+        overscroll-behavior: none;
+        touch-action: pan-x pan-y;
+      }
+
+      #app {
+        position: fixed;
+        inset: 0;
+        min-height: 0;
+        overflow: hidden;
+      }
+
+      #homura-mobile-nav-root {
+        position: absolute;
+        inset: auto 0 0;
+        z-index: var(--homura-z-mobile-nav);
+        height: 0;
+        pointer-events: none;
+      }
+
+      #homura-mobile-nav-root .mobile-nav {
+        pointer-events: auto;
+      }
+
+      .library-main-column {
+        height: 100%;
+        min-height: 0;
+      }
+
+      .library-main-column.is-settings {
+        overflow-y: auto;
+        overscroll-behavior-y: contain;
+        -webkit-overflow-scrolling: touch;
+      }
+
+      .library-scroll {
+        /* 初始位置留出顶栏空间，滚动后内容从磨砂层下方经过。 */
+        margin-block-start: calc(-1 * var(--library-topbar-height));
+        padding-block-start: var(--library-topbar-height);
+        scroll-padding-block-start: var(--library-topbar-height);
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior-y: contain;
+        -webkit-overflow-scrolling: touch;
+      }
+    }
+
+    /* 预见式返回：系统 BackEvent / 本地指针共用进度，驱动阅读器、书架和遮罩 */
+    :root {
+      --homura-back-reader-x: 0px;
+      --homura-back-reader-scale: 1;
+      --homura-back-reader-radius: 0px;
+      --homura-back-library-x: -28px;
+      --homura-back-scrim-opacity: 1;
+    }
+
+    .reader-reveal-mask {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      pointer-events: none;
+    }
+
+    .reader-reveal-mask.is-opening {
+      clip-path: inset(50%);
+    }
+
+    html[data-platform="android"] .reader-reveal-mask.is-opening {
+      clip-path: none;
+      opacity: 0;
+      will-change: transform, opacity;
+    }
+
+    .reader-dismiss-layer {
+      pointer-events: auto;
+      transform-origin: center center;
+      transform:
+        translate3d(var(--homura-back-reader-x), 0, 0)
+        scale(var(--homura-back-reader-scale));
+      border-radius: var(--homura-back-reader-radius);
+      will-change: transform, border-radius;
+      backface-visibility: hidden;
+    }
+
+    html[data-platform="android"] .reader-dismiss-layer {
+      will-change: auto;
+    }
+
+    html[data-platform="android"].reader-back-active .reader-dismiss-layer,
+    html[data-platform="android"].reader-back-settling .reader-dismiss-layer {
+      will-change: transform, border-radius;
+    }
+
+    /* 整页只做二维平移，避免 WebView 把书架合成层当纹理缩放 */
+    .library-back-layer.is-under-reader {
+      transform: translateX(var(--homura-back-library-x));
+    }
+
+    html.reader-back-settling .library-back-layer.is-under-reader {
+      will-change: transform;
+    }
+
+    /* 桌面书架跟随窗口或内容区滚动，整页平移会让 sticky 侧栏/顶栏跟着左右晃；
+       桌面只让阅读器自己滑出，书架保持原位。手机仍保留跟手平移。 */
+    @media (min-width: 900px) {
+      .library-back-layer.is-under-reader {
+        transform: none;
+      }
+
+      html.reader-back-settling .library-back-layer.is-under-reader {
+        will-change: auto;
+      }
+    }
+
+    .reader-back-scrim {
+      position: fixed;
+      inset: 0;
+      z-index: 45;
+      pointer-events: none;
+      opacity: var(--homura-back-scrim-opacity);
+      will-change: opacity;
+    }
+
+    .reader-back-edge {
+      position: fixed;
+      left: 0;
+      top: calc(env(safe-area-inset-top, 0px) + 84px);
+      bottom: calc(var(--homura-safe-bottom, env(safe-area-inset-bottom, 0px)) + 92px);
+      z-index: 31;
+      width: 30px;
+      touch-action: pan-y;
+    }
+
+    html.reader-back-settling .reader-dismiss-layer,
+    html.reader-back-settling .library-back-layer.is-under-reader,
+    html.reader-back-settling .reader-back-scrim {
+      transition:
+        transform 300ms var(--md-ease-emphasized),
+        border-radius 300ms var(--md-ease-emphasized),
+        opacity 300ms var(--md-ease-emphasized);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html.reader-back-settling .reader-dismiss-layer,
+      html.reader-back-settling .library-back-layer.is-under-reader,
+      html.reader-back-settling .reader-back-scrim {
+        transition: none;
+      }
+    }
+
+    button,
+    select,
+    textarea {
+      touch-action: manipulation;
+    }
+
+    input[type="search"]::-webkit-search-cancel-button {
+      -webkit-appearance: none;
+      appearance: none;
+    }
+
+    /* 键盘导航必须看得见焦点；鼠标点击不触发 */
+    :where(button, a, input, select, textarea, [tabindex]):focus-visible {
+      outline: 2px solid var(--md-primary);
+      outline-offset: 2px;
+    }

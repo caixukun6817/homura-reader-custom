@@ -1,0 +1,463 @@
+    /* ==========================================================================
+       1. MD3 Color Tokens · 10 套主题（默认 兰花紫 = seed #7B4E9E）
+       ========================================================================== */
+    :root { --md-favorite: color-mix(in oklab, var(--md-primary) 58%, var(--md-tertiary)); }
+    :root { --md-reading-progress: color-mix(in oklab, #087AFF 86%, var(--md-primary)); }
+    /* 书架只用少量莫奈粉彩形状，混入当前主题色避免与主题脱节。 */
+    :root {
+      --md-shelf-flower: color-mix(in oklab, #D9A4B5 80%, var(--md-tertiary-container));
+      --md-shelf-cloud: color-mix(in oklab, #B9B5E1 80%, var(--md-primary-container));
+      --md-shelf-pebble: color-mix(in oklab, #B5C5A9 80%, var(--md-secondary-container));
+      --md-shelf-decoration-opacity: .2;
+    }
+    [data-mode="dark"] { --md-shelf-decoration-opacity: .1; }
+    :root,
+    [data-theme="blue"] {
+      --md-primary: #0061A4;
+      --md-on-primary: #FFFFFF;
+      --md-primary-container: #D1E4FF;
+      --md-on-primary-container: #001D36;
+      --md-secondary: #535F70;
+      --md-secondary-container: #D7E3F7;
+      --md-on-secondary-container: #101C2B;
+      --md-tertiary: #6B5778;
+      --md-tertiary-container: #F2DAFF;
+      --md-on-tertiary-container: #251431;
+    }
+    [data-theme="red"] {
+      --md-primary: #9C4233;
+      --md-on-primary: #FFFFFF;
+      --md-primary-container: #FFDAD4;
+      --md-on-primary-container: #410002;
+      --md-secondary: #775650;
+      --md-secondary-container: #FFDAD6;
+      --md-on-secondary-container: #2C1512;
+      --md-tertiary: #705C2E;
+      --md-tertiary-container: #F7DFA5;
+      --md-on-tertiary-container: #251A00;
+    }
+    [data-theme="green"] {
+      --md-primary: #386A20;
+      --md-on-primary: #FFFFFF;
+      --md-primary-container: #B8F397;
+      --md-on-primary-container: #042100;
+      --md-secondary: #55624C;
+      --md-secondary-container: #D9E7CB;
+      --md-on-secondary-container: #131F0D;
+      --md-tertiary: #386666;
+      --md-tertiary-container: #BBEBE8;
+      --md-on-tertiary-container: #002020;
+    }
+    [data-theme="violet"] {
+      --md-primary: #4F5DA8;
+      --md-on-primary: #FFFFFF;
+      --md-primary-container: #DFE0FF;
+      --md-on-primary-container: #11184A;
+      --md-secondary: #5B5E72;
+      --md-secondary-container: #E0E1F9;
+      --md-on-secondary-container: #181A2C;
+      --md-tertiary: #76546D;
+      --md-tertiary-container: #FFD7F3;
+      --md-on-tertiary-container: #2D122A;
+    }
+    [data-theme="sakura"] {
+      --md-primary: #984061;
+      --md-on-primary: #FFFFFF;
+      --md-primary-container: #FFD9E2;
+      --md-on-primary-container: #3E001D;
+      --md-secondary: #74565F;
+      --md-secondary-container: #FFD9E1;
+      --md-on-secondary-container: #2B151C;
+      --md-tertiary: #7C5635;
+      --md-tertiary-container: #FFDCC1;
+      --md-on-tertiary-container: #2E1500;
+    }
+    [data-theme="mint"] {
+      --md-primary: #006A60;
+      --md-on-primary: #FFFFFF;
+      --md-primary-container: #74F8E5;
+      --md-on-primary-container: #00201C;
+      --md-secondary: #4A635F;
+      --md-secondary-container: #CCE8E2;
+      --md-on-secondary-container: #06201C;
+      --md-tertiary: #456179;
+      --md-tertiary-container: #D0E4FF;
+      --md-on-tertiary-container: #001D33;
+    }
+    [data-theme="amber"] {
+      --md-primary: #785900;
+      --md-on-primary: #FFFFFF;
+      --md-primary-container: #FFDF9E;
+      --md-on-primary-container: #261A00;
+      --md-secondary: #6B5D3F;
+      --md-secondary-container: #F2E0BB;
+      --md-on-secondary-container: #231B04;
+      --md-tertiary: #4A6546;
+      --md-tertiary-container: #CCEBC3;
+      --md-on-tertiary-container: #05210A;
+    }
+    [data-theme="cyan"] {
+      --md-primary: #006874;
+      --md-on-primary: #FFFFFF;
+      --md-primary-container: #9CEFF7;
+      --md-on-primary-container: #002023;
+      --md-secondary: #486265;
+      --md-secondary-container: #CBE7EA;
+      --md-on-secondary-container: #041F21;
+      --md-tertiary: #48627C;
+      --md-tertiary-container: #D0E4FF;
+      --md-on-tertiary-container: #001D34;
+    }
+    [data-theme="orchid"] {
+      --md-primary: #7B4E9E;
+      --md-on-primary: #FFFFFF;
+      --md-primary-container: #F3DAFF;
+      --md-on-primary-container: #2F0E4A;
+      --md-secondary: #685A71;
+      --md-secondary-container: #F0DDF5;
+      --md-on-secondary-container: #23182C;
+      --md-tertiary: #7D5260;
+      --md-tertiary-container: #FFD8E4;
+      --md-on-tertiary-container: #31111D;
+    }
+    [data-theme="olive"] {
+      --md-primary: #5D6100;
+      --md-on-primary: #FFFFFF;
+      --md-primary-container: #E5EE8A;
+      --md-on-primary-container: #1B1D00;
+      --md-secondary: #60614B;
+      --md-secondary-container: #E6E6CF;
+      --md-on-secondary-container: #1C1D0C;
+      --md-tertiary: #4B6078;
+      --md-tertiary-container: #D3E3FF;
+      --md-on-tertiary-container: #041D34;
+    }
+
+    /* 夜间：同色相深阶（primary / primary-container 对调为 tone 80 / 30） */
+    [data-mode="dark"][data-theme="blue"] {
+      --md-primary: #A6C8FF;
+      --md-on-primary: #003258;
+      --md-primary-container: #00497D;
+      --md-on-primary-container: #D1E4FF;
+      --md-secondary: #BEC8DC;
+      --md-secondary-container: #3E4759;
+      --md-on-secondary-container: #DAE2F9;
+      --md-tertiary: #DDBCEE;
+      --md-tertiary-container: #543F5E;
+      --md-on-tertiary-container: #F9D8FF;
+    }
+    [data-mode="dark"][data-theme="red"] {
+      --md-primary: #FFB4A8;
+      --md-on-primary: #561F16;
+      --md-primary-container: #7B2E22;
+      --md-on-primary-container: #FFDAD4;
+      --md-secondary: #E7BDB6;
+      --md-secondary-container: #5B413C;
+      --md-on-secondary-container: #FFDAD6;
+      --md-tertiary: #E0C38C;
+      --md-tertiary-container: #574500;
+      --md-on-tertiary-container: #F7DFA5;
+    }
+    [data-mode="dark"][data-theme="green"] {
+      --md-primary: #9CD67E;
+      --md-on-primary: #0C3900;
+      --md-primary-container: #235100;
+      --md-on-primary-container: #B8F397;
+      --md-secondary: #C0CCB4;
+      --md-secondary-container: #3C4A33;
+      --md-on-secondary-container: #D9E7CB;
+      --md-tertiary: #A0CFCC;
+      --md-tertiary-container: #1E4B49;
+      --md-on-tertiary-container: #BBEBE8;
+    }
+    [data-mode="dark"][data-theme="violet"] {
+      --md-primary: #BCC2FF;
+      --md-on-primary: #1D2960;
+      --md-primary-container: #37458C;
+      --md-on-primary-container: #DFE0FF;
+      --md-secondary: #C3C5DD;
+      --md-secondary-container: #434659;
+      --md-on-secondary-container: #E0E1F9;
+      --md-tertiary: #E4BADB;
+      --md-tertiary-container: #5D3B56;
+      --md-on-tertiary-container: #FFD7F3;
+    }
+    [data-mode="dark"][data-theme="sakura"] {
+      --md-primary: #FFB1C8;
+      --md-on-primary: #5E1133;
+      --md-primary-container: #7B2949;
+      --md-on-primary-container: #FFD9E2;
+      --md-secondary: #E3BDC6;
+      --md-secondary-container: #5B3F47;
+      --md-on-secondary-container: #FFD9E1;
+      --md-tertiary: #E7BE8C;
+      --md-tertiary-container: #5E4218;
+      --md-on-tertiary-container: #FFDCC1;
+    }
+    [data-mode="dark"][data-theme="mint"] {
+      --md-primary: #55DBCB;
+      --md-on-primary: #003731;
+      --md-primary-container: #005047;
+      --md-on-primary-container: #74F8E5;
+      --md-secondary: #B1CCC6;
+      --md-secondary-container: #334B47;
+      --md-on-secondary-container: #CCE8E2;
+      --md-tertiary: #ADCAE5;
+      --md-tertiary-container: #2D4960;
+      --md-on-tertiary-container: #D0E4FF;
+    }
+    [data-mode="dark"][data-theme="amber"] {
+      --md-primary: #F5BE48;
+      --md-on-primary: #402D00;
+      --md-primary-container: #5B4300;
+      --md-on-primary-container: #FFDF9E;
+      --md-secondary: #D7C4A0;
+      --md-secondary-container: #52452C;
+      --md-on-secondary-container: #F2E0BB;
+      --md-tertiary: #B0CFA7;
+      --md-tertiary-container: #334D30;
+      --md-on-tertiary-container: #CCEBC3;
+    }
+    [data-mode="dark"][data-theme="cyan"] {
+      --md-primary: #82D3DF;
+      --md-on-primary: #00363D;
+      --md-primary-container: #004F57;
+      --md-on-primary-container: #9CEFF7;
+      --md-secondary: #B1CBCE;
+      --md-secondary-container: #314B4E;
+      --md-on-secondary-container: #CBE7EA;
+      --md-tertiary: #B0C9E8;
+      --md-tertiary-container: #304964;
+      --md-on-tertiary-container: #D0E4FF;
+    }
+    [data-mode="dark"][data-theme="orchid"] {
+      --md-primary: #E2B6FD;
+      --md-on-primary: #45205F;
+      --md-primary-container: #5D347A;
+      --md-on-primary-container: #F3DAFF;
+      --md-secondary: #D4C2DB;
+      --md-secondary-container: #504258;
+      --md-on-secondary-container: #F0DDF5;
+      --md-tertiary: #EFB8C8;
+      --md-tertiary-container: #633B48;
+      --md-on-tertiary-container: #FFD8E4;
+    }
+    [data-mode="dark"][data-theme="olive"] {
+      --md-primary: #D5D86D;
+      --md-on-primary: #303300;
+      --md-primary-container: #464A00;
+      --md-on-primary-container: #E5EE8A;
+      --md-secondary: #C9C9B4;
+      --md-secondary-container: #484835;
+      --md-on-secondary-container: #E6E6CF;
+      --md-tertiary: #B7C8E2;
+      --md-tertiary-container: #34485F;
+      --md-on-tertiary-container: #D3E3FF;
+    }
+
+    /* ==========================================================================
+       2. MD3 Surface Scales（白昼 / 暖色护眼 / 夜间）
+       --md-shadow-color 专供投影与遮罩；夜间保持深色，避免白色泛光。
+       ========================================================================== */
+    :root {
+      --md-canvas-light: #F8FAFC;
+      --md-canvas-dark: #0F1115;
+      --md-canvas-black: #000000;
+      --md-parchment-paper: #F4E8D3;
+      --md-parchment-ink: #2E2418;
+      --md-parchment-ink-soft: #695946;
+      --md-parchment-rule: #D3C09E;
+      --md-reader-green-paper: #E8F0E1;
+      --md-reader-green-ink: #1E2A18;
+      --md-reader-green-ink-soft: #56664B;
+      --md-reader-green-rule: #C4D4B7;
+      --md-select-menu-surface: var(--md-surface-high);
+      --md-select-menu-selected: var(--md-surface-highest);
+      --md-select-menu-hover: color-mix(in oklab, var(--md-surface-highest) 80%, var(--md-on-surface) 8%);
+    }
+
+    [data-mode="light"] {
+      color-scheme: light;
+      --md-surface: #F8FAFC;
+      --md-surface-low: #F1F4F8;
+      --md-surface-container: #EBEFF4;
+      --md-surface-high: #E4E9EF;
+      --md-surface-highest: #DDE3EA;
+      /* 白昼选择菜单按参考图使用近白底与浅暖灰状态层。 */
+      --md-select-menu-surface: #FCF8FA;
+      --md-select-menu-selected: transparent;
+      --md-select-menu-hover: #F2EEEF;
+      --md-on-surface: #111827;
+      --md-on-surface-variant: #475569;
+      --md-error: #B3261E;
+      --md-on-error: #FFFFFF;
+      --md-error-container: #F9DEDC;
+      --md-on-error-container: #410E0B;
+      --md-outline: #6B7280;
+      --md-outline-variant: #CBD5E1;
+      --md-shadow-color: var(--md-on-surface);
+      --manga-filter: none;
+    }
+
+    /* Dark Mode */
+    [data-mode="dark"] {
+      color-scheme: dark;
+      --md-surface: #0F1115;
+      --md-surface-low: #14171C;
+      --md-surface-container: #1A1E24;
+      --md-surface-high: #20252C;
+      --md-surface-highest: #272C34;
+      --md-on-surface: #E2E6EC;
+      --md-on-surface-variant: #B9C2CE;
+      --md-error: #F2B8B5;
+      --md-on-error: #601410;
+      --md-error-container: #8C1D18;
+      --md-on-error-container: #F9DEDC;
+      --md-outline: #8B95A3;
+      --md-outline-variant: #3A424C;
+      --md-shadow-color: var(--md-surface);
+      --manga-filter: brightness(0.92);
+    }
+
+    /* 纯黑偏好只覆盖夜间表面，主题强调色与白昼模式保持独立。 */
+    [data-mode="dark"][data-black="pure"] {
+      --md-surface: var(--md-canvas-black);
+      --md-surface-low: var(--md-canvas-black);
+      --md-surface-container: color-mix(in oklab, var(--md-canvas-black) 94%, var(--md-on-surface));
+      --md-surface-high: color-mix(in oklab, var(--md-canvas-black) 90%, var(--md-on-surface));
+      --md-surface-highest: color-mix(in oklab, var(--md-canvas-black) 86%, var(--md-on-surface));
+    }
+
+    /* ==========================================================================
+       2.1 Reader Paper — 阅读器纸面、墨色、书眉与发丝线
+       --------------------------------------------------------------------------
+       阅读正文不套卡片：整块画布就是纸面，顶栏/底栏浮在纸上。
+       纸面与墨色仍由三种表面派生，不引入新色值；夜间墨色略压暗一档，
+       避免大面积高亮文字泛光。书眉与底栏是浮起的实色 MD3 表面，
+       不再需要半透明镀铬色。
+       ========================================================================== */
+    [data-mode="light"] {
+      --md-reader-paper: var(--md-surface);
+      --md-reader-cover-tint: rgb(47 51 55);
+      --md-reader-ink: var(--md-on-surface);
+      --md-reader-ink-soft: var(--md-on-surface-variant);
+      --md-reader-ink-faint: color-mix(in oklab, var(--md-on-surface) 40%, var(--md-surface));
+      --md-reader-rule: var(--md-outline-variant);
+    }
+    [data-mode="dark"] {
+      --md-reader-paper: var(--md-surface);
+      --md-reader-cover-tint: rgb(8 10 15);
+      --md-reader-ink: color-mix(in oklab, var(--md-on-surface) 94%, var(--md-surface));
+      --md-reader-ink-soft: var(--md-on-surface-variant);
+      --md-reader-ink-faint: color-mix(in oklab, var(--md-on-surface) 42%, var(--md-surface));
+      --md-reader-rule: var(--md-outline-variant);
+    }
+    .reader-surface[data-reader-mode="parchment"] {
+      --md-reader-paper: var(--md-parchment-paper);
+      --md-reader-cover-tint: rgb(60 45 25);
+      --md-reader-ink: var(--md-parchment-ink);
+      --md-reader-ink-soft: var(--md-parchment-ink-soft);
+      --md-reader-ink-faint: color-mix(in oklab, var(--md-parchment-ink) 42%, var(--md-parchment-paper));
+      --md-reader-rule: var(--md-parchment-rule);
+      --manga-filter: none;
+    }
+    .reader-surface[data-reader-mode="green"] {
+      --md-reader-paper: var(--md-reader-green-paper);
+      --md-reader-cover-tint: rgb(36 56 42);
+      --md-reader-ink: var(--md-reader-green-ink);
+      --md-reader-ink-soft: var(--md-reader-green-ink-soft);
+      --md-reader-ink-faint: color-mix(in oklab, var(--md-reader-green-ink) 42%, var(--md-reader-green-paper));
+      --md-reader-rule: var(--md-reader-green-rule);
+      --manga-filter: none;
+    }
+
+    /* ==========================================================================
+       3. MD3 Motion Tokens — 非线性缓动曲线与时长
+       --------------------------------------------------------------------------
+       MD3 的曲线都是「慢起步 → 中段加速 → 缓停」的非线性曲线；
+       位移类动效走 decelerate / expressive，颜色类动效走 decelerate。
+       ========================================================================== */
+    :root {
+      /* 强调曲线：项目默认动效（sheet / bar / 通用位移） */
+      --md-ease-emphasized: cubic-bezier(0.2, 0, 0, 1);
+      /* 减速曲线：起步快、收尾稳，适合「开始 -> 落位」的切换 */
+      --md-ease-decelerate: cubic-bezier(0.05, 0.7, 0.1, 1);
+      /* 加速曲线：起步慢、离场快，适合退场 */
+      --md-ease-accelerate: cubic-bezier(0.3, 0, 0.8, 0.15);
+      /* 轻回弹：位移约过冲 1.5% 再回落，用于分段胶囊滑块（跨格实测约 3px） */
+      --md-ease-expressive: cubic-bezier(0.16, 1.22, 0.30, 1);
+      /* 强回弹：位移明显过冲，用于行程短的开关滑块 */
+      --md-ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+      /* 时长：短 = 颜色/透明度，中 = 位移 */
+      --md-duration-short: 200ms;
+      --md-duration-medium: 280ms;
+    }
+
+    /* ==========================================================================
+       3.1 Elevation — 筛选胶囊的 hover 投影与 MD3 level 1 容器投影
+       --md-shadow-color-soft 只用于投影：把 shadow-color 与当前表面色各掺一半，
+       黑色阴影从近黑降为中性灰；夜间 shadow-color 本身就是表面色，掺完不变，
+       因此不会产生泛光。遮罩仍用 --md-shadow-color 保持原有压暗强度。
+       ========================================================================== */
+    :root {
+      --md-shadow-color-soft: color-mix(in oklab, var(--md-shadow-color) 52%, var(--md-surface));
+      --md-elevation-hover: 0 6px 16px -10px color-mix(in oklab, var(--md-shadow-color-soft) 52%, transparent);
+      --md-elevation-level1:
+        0 1px 2px 0 color-mix(in oklab, var(--md-shadow-color-soft) 30%, transparent),
+        0 1px 3px 1px color-mix(in oklab, var(--md-shadow-color-soft) 15%, transparent);
+      /* 书架卡轻拟物投影：低 elevation、大模糊、扩散收窄、透明度极淡，
+         贴近悬浮的柔光而非厚重黑边。三层都用负 spread 收窄，让边缘自然消失，
+         不额外加 inset 描边，避免卡片四周出现一圈灰边。
+         投影统一走 soft token，夜间不泛白。 */
+      --md-elevation-card-soft:
+        0 1px 2px -1px color-mix(in oklab, var(--md-shadow-color-soft) 18%, transparent),
+        0 4px 12px -4px color-mix(in oklab, var(--md-shadow-color-soft) 14%, transparent),
+        0 10px 28px -10px color-mix(in oklab, var(--md-shadow-color-soft) 10%, transparent);
+    }
+
+    /* ==========================================================================
+       3.2 MD3 Spacing Tokens — space100 = 8px 主节奏，4px / 2px 用于细化
+       --------------------------------------------------------------------------
+       刻度沿用 Material 的 space25–space900 命名；组件优先取 8 / 12 / 16 / 24 / 32，
+       只在紧凑控件、描边和既有光学修正中下探到 2 / 4 / 6 / 10 / 14。
+       ========================================================================== */
+    :root {
+      --md-space-25: 2px;
+      --md-space-50: 4px;
+      --md-space-75: 6px;
+      --md-space-100: 8px;
+      --md-space-125: 10px;
+      --md-space-150: 12px;
+      --md-space-175: 14px;
+      --md-space-200: 16px;
+      --md-space-250: 20px;
+      --md-space-300: 24px;
+      --md-space-400: 32px;
+      --md-space-450: 36px;
+      --md-space-500: 40px;
+      --md-space-600: 48px;
+      --md-space-700: 56px;
+      --md-space-800: 64px;
+      --md-space-900: 72px;
+    }
+
+    /* ==========================================================================
+       4. Legacy Aliases — 组件仍沿用旧变量名，统一映射到 MD3 tokens
+       ========================================================================== */
+    :root {
+      --brand-primary: var(--md-primary);
+      --brand-primary-hover: color-mix(in srgb, var(--md-primary) 84%, #000);
+      --brand-shadow: color-mix(in srgb, var(--md-primary) 62%, #000);
+      --brand-soft: var(--md-primary-container);
+      --brand-border: var(--md-outline-variant);
+      --brand-on-primary: var(--md-on-primary);
+      --bg-page: var(--md-surface);
+      --bg-canvas: var(--md-surface);
+      --bg-subtle: var(--md-surface-container);
+      --bg-card: var(--md-surface-low);
+      --bg-reader: var(--md-surface-low);
+      --fg-main: var(--md-on-surface);
+      --fg-muted: var(--md-on-surface-variant);
+      --border-line: var(--md-outline-variant);
+    }

@@ -1,0 +1,310 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { JSDOM } from 'jsdom';
+import { parse, compileScript } from '@vue/compiler-sfc';
+import { transform } from 'esbuild';
+
+const { window } = new JSDOM('<div id="app"></div>');
+Object.assign(globalThis, {
+  window, document: window.document, Element: window.Element,
+  HTMLElement: window.HTMLElement, SVGElement: window.SVGElement, Node: window.Node,
+  getComputedStyle: window.getComputedStyle.bind(window),
+  requestAnimationFrame: callback => setTimeout(callback, 0), cancelAnimationFrame: clearTimeout
+});
+window.matchMedia = () => ({ matches: true });
+const { createApp, h, nextTick, reactive } = await import('vue');
+const { createPinia, setActivePinia } = await import('pinia');
+const { useUiStore } = await import('../src/stores/ui.ts');
+const require = createRequire(import.meta.url);
+
+async function compile(name, replacements = []) {
+  const source = await readFile(new URL(`../src/components/${name}.vue`, import.meta.url), 'utf8');
+  const { descriptor } = parse(source);
+  let compiled = compileScript(descriptor, { id: name, inlineTemplate: true }).content;
+  compiled = compiled.replace(/from ["']vue["']/g, `from '${pathToFileURL(require.resolve('vue')).href}'`);
+  compiled = compiled.replaceAll("'../services/uiScale.ts'", `'${new URL('../src/services/uiScale.ts', import.meta.url).href}'`);
+  for (const [from, to] of replacements) compiled = compiled.replaceAll(from, to);
+  compiled = compiled.replaceAll("'../composables/useI18n.ts'", `'${new URL('../src/composables/useI18n.ts', import.meta.url).href}'`);
+  const { code } = await transform(compiled, { loader: 'ts', format: 'esm', target: 'esnext' });
+  return `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
+}
+
+const iconStub = ["import MdIcon from './MdIcon.vue';", 'const MdIcon = { render: () => null };'];
+const iconButton = await compile('MdIconButton', [
+  ["'../services/spring.ts'", `'${new URL('../src/services/spring.ts', import.meta.url).href}'`]
+]);
+const header = await compile('ReaderDrawerHeader', [iconStub, ["'./MdIconButton.vue'", `'${iconButton}'`]]);
+const tabs = await compile('ReaderDrawerTabs');
+const sheet = await compile('MobileBottomSheet', [
+  ["'./ReaderDrawerHeader.vue'", `'${header}'`],
+  ...['composables/useViewport.ts', 'composables/useSheetDrag.ts', 'composables/useSheetSpring.ts',
+    'composables/usePanelResizeTransition.ts', 'services/settingsSelectScrollLock.ts', 'services/sheetDialogs.ts'].map(file => (
+    [`'../${file}'`, `'${new URL(`../src/${file}`, import.meta.url).href}'`]
+  ))
+]);
+const drawer = await compile('ReaderTocDrawer', [
+  iconStub,
+  ["'./MobileBottomSheet.vue'", `'${sheet}'`],
+  ["'./ReaderDrawerTabs.vue'", `'${tabs}'`],
+  ["import { useReaderStore } from '../stores/reader.ts';", 'const useReaderStore = () => globalThis.tocTestReader;'],
+  ["'../stores/ui.ts'", `'${new URL('../src/stores/ui.ts', import.meta.url).href}'`]
+]);
+const { default: ReaderTocDrawer } = await import(drawer);
+
+async function mount({ collection = true, manga = false, pdf = false, outline = null, openResult = true, compact = false, pages = null } = {}) {
+  window.innerWidth = compact ? 390 : 1440;
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  const ui = useUiStore();
+  const calls = [];
+  const reader = reactive({
+    currentBook: {
+      id: 'a', title: '当前书本', type: manga ? 'manga' : 'novel',
+      ...(pdf ? { format: 'pdf', outline } : {})
+    },
+    currentCollection: collection ? { id: 'shelf', title: '测试书库' } : null,
+    collectionBooks: [{ id: 'a', title: '当前书本' }, { id: 'b', title: '下一本书' }],
+    activePages: pages || [
+      { chapterIndex: 0, title: '第一章' },
+      { chapterIndex: 0, title: '第一章' },
+      { chapterIndex: 1, title: '第二章' }
+    ],
+    currentIndex: 1,
+    openingBook: false,
+    jumpToPage(index) { calls.push(['jump', index]); },
+    async openCollectionBook(id) { calls.push(['open', id]); return openResult; }
+  });
+  globalThis.tocTestReader = reader;
+  const app = createApp({ render: () => h(ReaderTocDrawer) });
+  app.use(pinia);
+  app.mount('#app');
+  const trigger = document.createElement('button');
+  document.body.appendChild(trigger);
+  trigger.focus();
+  ui.openToc();
+  await nextTick();
+  await nextTick();
+  return {
+    ui, reader, calls, trigger,
+    cleanup() { ui.resetReaderUi(); app.unmount(); trigger.remove(); }
+  };
+}
+
+function tab(value) { return document.querySelector(`#reader-toc-tab-${value}`); }
+
+test('章节与书库共用同一个抽屉，键盘切换更新面板并聚焦选中分类', async () => {
+  const context = await mount();
+  try {
+    const sheet = document.querySelector('[role="dialog"]');
+    assert.equal(document.querySelectorAll('.md-scrim').length, 1);
+    assert.equal(document.activeElement.getAttribute('aria-label'), '关闭目录');
+    assert.equal(document.querySelectorAll('#reader-toc-panel-book button').length, 2);
+    assert.equal(document.querySelector('#reader-toc-panel-book [aria-current]').title, '第一章');
+    tab('book').focus();
+    tab('book').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    await nextTick();
+    assert.equal(tab('collection').getAttribute('aria-selected'), 'true');
+    assert.equal(document.querySelector('[role="dialog"]'), sheet);
+    assert.equal(document.activeElement, tab('collection'));
+    assert.equal(tab('collection').getAttribute('aria-selected'), 'true');
+    assert.equal(document.querySelector('#reader-toc-panel-book').style.display, 'none');
+    document.querySelector('[aria-label="打开书库书本：下一本书"]').click();
+    await nextTick();
+    assert.deepEqual(context.calls, [['open', 'b']]);
+    assert.equal(context.ui.tocOpen, false);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(document.activeElement, context.trigger);
+  } finally { context.cleanup(); }
+});
+
+test('章节跳转使用聚合后的首个页号，关闭抽屉而不退出阅读器', async () => {
+  const context = await mount();
+  try {
+    document.querySelectorAll('#reader-toc-panel-book button')[1].click();
+    assert.deepEqual(context.calls, [['jump', 2]]);
+    assert.equal(context.ui.tocOpen, false);
+    assert.equal(context.reader.currentBook.id, 'a');
+  } finally { context.cleanup(); }
+});
+
+test('切书失败保留本目录和当前书；重复点当前书只关闭抽屉', async () => {
+  const context = await mount({ openResult: false });
+  try {
+    tab('collection').click();
+    await nextTick();
+    document.querySelector('[aria-label="打开书库书本：下一本书"]').click();
+    await nextTick();
+    assert.equal(context.ui.tocOpen, true);
+    assert.equal(tab('collection').getAttribute('aria-selected'), 'true');
+    assert.equal(context.reader.currentBook.id, 'a');
+    document.querySelector('[aria-label="打开书库书本：当前书本，正在阅读"]').click();
+    assert.deepEqual(context.calls, [['open', 'b']]);
+    assert.equal(context.ui.tocOpen, false);
+  } finally { context.cleanup(); }
+});
+
+test('脱离书库时回到章节目录，无书库时不显示无效分类', async () => {
+  const context = await mount();
+  try {
+    tab('collection').click();
+    await nextTick();
+    context.reader.currentCollection = null;
+    await nextTick();
+    assert.equal(document.querySelector('[role="tablist"]'), null);
+    assert.equal(document.querySelector('#reader-toc-panel-book').style.display, '');
+    document.querySelector('[role="dialog"]').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    assert.equal(context.ui.tocOpen, false);
+    assert.equal(context.reader.currentBook.id, 'a');
+  } finally { context.cleanup(); }
+});
+
+test('漫画页码跳转保留原始索引，重新打开默认回到目录分类', async () => {
+  // 平铺漫画没有任何章节信息时才回落成页码网格。
+  const context = await mount({
+    manga: true,
+    pages: [{ pageNumber: 1 }, { pageNumber: 2 }, { pageNumber: 3 }]
+  });
+  try {
+    assert.equal(document.querySelectorAll('.md-toc-page').length, 3);
+    document.querySelector('[aria-label="跳转到第 3 页"]').click();
+    assert.deepEqual(context.calls, [['jump', 2]]);
+    context.ui.openToc();
+    await nextTick();
+    tab('collection').click();
+    await nextTick();
+    context.ui.closeToc();
+    await nextTick();
+    context.ui.openToc();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(tab('book').getAttribute('aria-selected'), 'true');
+    context.ui.openSettings();
+    assert.equal(context.ui.tocOpen, false);
+    assert.equal(context.ui.readerDrawerOpen, true);
+    context.ui.openToc();
+    assert.equal(context.ui.settingsOpen, false);
+    context.ui.openFontMenu();
+    assert.equal(context.ui.tocOpen, false);
+  } finally { context.cleanup(); }
+});
+
+test('旧缓存里被拆碎的同一章在目录中合并为一条', async () => {
+  // 旧版按 60 段兜底切块，会留下「第1章」被拆成多段、chapterIndex 各不相同的缓存。
+  const context = await mount({
+    pages: [
+      { chapterIndex: 0, title: '第1章：水上激情乐园(上)' },
+      { chapterIndex: 1, title: '第1章：水上激情乐园(上)' },
+      { chapterIndex: 2, title: '第1章：水上激情乐园(上)' },
+      { chapterIndex: 3, title: '第2章' }
+    ]
+  });
+  try {
+    const buttons = [...document.querySelectorAll('#reader-toc-panel-book button')];
+    assert.deepEqual(buttons.map(button => button.title), ['第1章：水上激情乐园(上)', '第2章']);
+    buttons[0].click();
+    assert.deepEqual(context.calls, [['jump', 0]], '合并后跳回该章第一段');
+  } finally { context.cleanup(); }
+});
+
+test('同名但不连续的章节不会被误合并', async () => {
+  const context = await mount({
+    pages: [
+      { chapterIndex: 0, title: '番外' },
+      { chapterIndex: 1, title: '第1章' },
+      { chapterIndex: 2, title: '番外' }
+    ]
+  });
+  try {
+    const buttons = [...document.querySelectorAll('#reader-toc-panel-book button')];
+    assert.deepEqual(buttons.map(button => button.title), ['番外', '第1章', '番外']);
+  } finally { context.cleanup(); }
+});
+
+test('按话分目录的漫画在目录里显示章节及页数并可按章跳转', async () => {
+  const context = await mount({
+    manga: true,
+    pages: [
+      { pageNumber: 1, chapterIndex: 0, chapterTitle: '第01话' },
+      { pageNumber: 2, chapterIndex: 0, chapterTitle: '第01话' },
+      { pageNumber: 3, chapterIndex: 1, chapterTitle: '第02话' },
+      { pageNumber: 4, chapterIndex: 2, chapterTitle: '第03话' }
+    ]
+  });
+  try {
+    assert.equal(document.querySelectorAll('.md-toc-page').length, 0, '有章节时不再显示页码网格');
+    const buttons = [...document.querySelectorAll('#reader-toc-panel-book button')];
+    assert.deepEqual(buttons.map(button => button.title), ['第01话', '第02话', '第03话']);
+    assert.deepEqual(buttons.map(button => button.querySelector('.md-drawer-item-meta')?.textContent),
+      ['2 页', '1 页', '1 页']);
+    buttons[2].click();
+    assert.deepEqual(context.calls, [['jump', 3]]);
+  } finally { context.cleanup(); }
+});
+
+test('PDF 有书签目录时按书签显示并跳转到对应页', async () => {
+  const context = await mount({
+    manga: true,
+    pdf: true,
+    outline: [
+      { title: '第一章', page: 1, depth: 0 },
+      { title: '第一节', page: 2, depth: 1 },
+      { title: '第二章', page: 3, depth: 0 }
+    ]
+  });
+  try {
+    const buttons = [...document.querySelectorAll('#reader-toc-panel-book button')];
+    assert.equal(buttons.length, 3);
+    assert.equal(document.querySelectorAll('.md-toc-page').length, 0);
+    assert.equal(document.querySelector('.reader-toc-summary p').textContent, '3 条目录 · 3 页');
+    assert.equal(buttons[1].getAttribute('aria-current'), 'page');
+    assert.equal(buttons[1].style.getPropertyValue('padding-inline-start'), '28px');
+    buttons[2].click();
+    assert.deepEqual(context.calls, [['jump', 2]]);
+    assert.equal(context.ui.tocOpen, false);
+  } finally { context.cleanup(); }
+});
+
+test('PDF 没有书签时回退到页码网格', async () => {
+  const context = await mount({ manga: true, pdf: true });
+  try {
+    assert.equal(document.querySelectorAll('.md-toc-page').length, 3);
+    assert.equal(document.querySelector('#reader-toc-panel-book [aria-current]').getAttribute('aria-label'), '跳转到第 2 页');
+    assert.equal(document.querySelector('.reader-toc-summary p').textContent, '3 页');
+  } finally { context.cleanup(); }
+});
+
+test('切换到本目录只滚动抽屉自身，将当前书居中而不移动阅读画布', async () => {
+  const context = await mount();
+  try {
+    const body = document.querySelector('.reader-toc-scroll');
+    const active = document.querySelector('#reader-toc-panel-collection [aria-current]');
+    body.getBoundingClientRect = () => ({ top: 100, height: 400 });
+    active.getBoundingClientRect = () => ({ top: 860, height: 60 });
+    document.documentElement.scrollTop = 80;
+    tab('collection').click();
+    await nextTick();
+    await nextTick();
+    assert.equal(body.scrollTop, 590);
+    assert.equal(document.documentElement.scrollTop, 80);
+  } finally {
+    context.cleanup();
+    document.documentElement.scrollTop = 0;
+  }
+});
+
+test('手机目录使用共享底部面板，遮罩关闭后恢复阅读器焦点', async () => {
+  const context = await mount({ compact: true });
+  try {
+    const panel = document.querySelector('#reader-toc-drawer');
+    assert.ok(panel.classList.contains('md-mobile-sheet'));
+    assert.ok(document.querySelector('#app').contains(panel));
+    assert.ok(panel.querySelector('.md-mobile-sheet-body'));
+    assert.equal(document.querySelector('dialog[open]'), null);
+    document.querySelector('.md-scrim').click();
+    await nextTick();
+    assert.equal(context.ui.tocOpen, false);
+    assert.equal(document.activeElement, context.trigger);
+  } finally { context.cleanup(); }
+});

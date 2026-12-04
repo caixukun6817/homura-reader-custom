@@ -1,0 +1,49 @@
+{
+  "name": "homura-reader",
+  "version": "2.3.6",
+  "private": true,
+  "license": "MIT",
+  "description": "HOMURA — ACGN GO 本地漫画与轻小说阅读器",
+  "scripts": {
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "check:dark-glow": "node scripts/check-dark-glow.mjs",
+    "tauri": "tauri",
+    "icons:generate": "node scripts/generate-icons.mjs",
+    "dev:vendor": "node scripts/ensure-dev-vendor.mjs",
+    "dev:vite": "node scripts/ensure-dev-vendor.mjs && vite",
+    "dev:clean": "node scripts/free-dev-port.mjs",
+    "build:vite": "npm run check:dark-glow && vite build",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "android:sync-icons": "node scripts/sync-android-icons.mjs",
+    "android:init": "tauri android init && node scripts/patch-android-manifest.mjs && npm run android:sync-icons",
+    "android:dev": "node scripts/patch-android-manifest.mjs && tauri android dev",
+    "android:build": "node scripts/patch-android-manifest.mjs && tauri android build --target aarch64 armv7 --split-per-abi --apk",
+    "android:build:arm64": "node scripts/patch-android-manifest.mjs && tauri android build --target aarch64 --split-per-abi --apk",
+    "android:build:arm32": "node scripts/patch-android-manifest.mjs && tauri android build --target armv7 --split-per-abi --apk",
+    "android:build:debug": "node scripts/patch-android-manifest.mjs && tauri android build --debug --target aarch64 armv7 --split-per-abi --apk",
+    "typecheck": "vue-tsc --noEmit"
+  },
+  "dependencies": {
+    "@tauri-apps/plugin-fs": "^2.7.1",
+    "@tauri-apps/plugin-opener": "^2.7.2",
+    "jszip": "^3.10.1",
+    "marked": "^18.1.2",
+    "pdfjs-dist": "^6.4.299",
+    "pinia": "^3.0.3",
+    "pinyin-pro": "^3.29.5",
+    "vue": "^3.5.18"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.9.0",
+    "@types/node": "^26.6.6",
+    "@vitejs/plugin-vue": "^5.2.4",
+    "autoprefixer": "^10.6.2",
+    "jsdom": "^26.1.0",
+    "postcss": "^8.5.32",
+    "tailwindcss": "^3.4.19",
+    "typescript": "^6.0.3",
+    "vite": "^6.3.5",
+    "vue-tsc": "^3.3.14"
+  }
+}

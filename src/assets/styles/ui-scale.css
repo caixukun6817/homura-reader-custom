@@ -1,0 +1,98 @@
+/* 缩放界面外壳，阅读画布、分页测量和原生启动层继续使用原始视口。 */
+:root {
+  --homura-ui-scale: 1;
+  --homura-ui-safe-top: calc(env(safe-area-inset-top, 0px) / var(--homura-ui-scale));
+  --homura-ui-safe-bottom: calc(env(safe-area-inset-bottom, 0px) / var(--homura-ui-scale));
+  --homura-ui-safe-left: calc(env(safe-area-inset-left, 0px) / var(--homura-ui-scale));
+  --homura-ui-safe-right: calc(env(safe-area-inset-right, 0px) / var(--homura-ui-scale));
+}
+
+.library-back-layer,
+#homura-mobile-nav-root,
+.settings-transition-layer,
+.book-detail-layer,
+.desktop-island,
+.md-mobile-sheet-dialog,
+.md-reader-sheet-layer,
+.md-reader-topbar,
+.md-reader-footer,
+.md-reader-status,
+.reader-page-arrow,
+.settings-select-menu,
+.sidenav-tooltip,
+body > .md-info-hint-card,
+.reader-image-preview-close {
+  zoom: var(--homura-ui-scale);
+  --homura-safe-bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--homura-android-safe-bottom, 0px)) / var(--homura-ui-scale));
+  --homura-window-titlebar-inset: calc(var(--homura-native-titlebar-height, 0px) / var(--homura-ui-scale));
+}
+
+.native-fullscreen :is(.library-back-layer, .md-reader-topbar) {
+  --homura-window-titlebar-inset: 0px;
+}
+
+.library-back-layer.has-contained-shelf-scroll,
+.library-back-layer.has-contained-settings-scroll {
+  height: calc(100dvh / var(--homura-ui-scale));
+}
+
+.library-back-layer > .sidenav {
+  height: calc(100dvh / var(--homura-ui-scale) - 32px);
+}
+.library-back-layer.has-contained-shelf-scroll > .sidenav,
+.library-back-layer.has-contained-settings-scroll > .sidenav {
+  height: auto;
+}
+
+.md-mobile-sheet-dialog {
+  height: calc(100dvh / var(--homura-ui-scale));
+}
+.md-mobile-sheet {
+  height: calc(78dvh / var(--homura-ui-scale));
+  max-height: calc(var(--md-sheet-viewport-height, calc(100dvh / var(--homura-ui-scale))) - var(--homura-ui-safe-top) - 8px);
+}
+.md-mobile-sheet.is-auto-height { height: auto; }
+.md-mobile-sheet-dialog.is-keyboard-anchored .md-mobile-sheet {
+  height: var(--md-sheet-anchored-height, calc(78dvh / var(--homura-ui-scale)));
+  max-height: calc(var(--md-sheet-anchored-layout-height, calc(100dvh / var(--homura-ui-scale))) - var(--homura-ui-safe-top) - 8px);
+}
+
+.md-mobile-sheet-body:last-child { padding-bottom: calc(20px + var(--homura-ui-safe-bottom)); }
+.md-mobile-sheet-footer { padding-bottom: max(16px, var(--homura-ui-safe-bottom)); }
+.reader-image-preview-close { top: calc(var(--homura-ui-safe-top) + 14px); }
+
+.md-reader-topbar {
+  top: max(var(--homura-ui-safe-top), var(--homura-window-titlebar-inset));
+}
+.md-reader-footer {
+  padding-bottom: calc(8px + var(--homura-ui-safe-bottom));
+}
+.md-reader-status { top: calc(var(--homura-ui-safe-top) + 86px); }
+
+
+@media (max-width: 899px) {
+  .library-back-layer { --library-topbar-height: calc(88px + var(--homura-ui-safe-top)); }
+  .md-reader-footer { padding-bottom: calc(30px + var(--homura-ui-safe-bottom)); }
+  .md-reader-footer-track { bottom: calc(28px + var(--homura-ui-safe-bottom)); }
+  .md-reader-status { top: calc(var(--homura-ui-safe-top) + 96px); }
+}
+
+.md-shelf-grid { grid-template-columns: repeat(var(--homura-ui-columns-3, 3), minmax(0, 1fr)); }
+@media (max-width: 767px) {
+  .md-featured-cell { grid-column: 1 / -1; }
+}
+@media (min-width: 768px) and (max-width: 899px) {
+  .md-shelf-grid { grid-template-columns: repeat(var(--homura-ui-columns-5, 5), minmax(0, 1fr)); }
+}
+@media (min-width: 900px) {
+  .md-shelf-grid { grid-template-columns: repeat(var(--homura-ui-columns-4, 4), minmax(0, 1fr)); }
+}
+@media (min-width: 1080px) {
+  .md-shelf-grid { grid-template-columns: repeat(var(--homura-ui-columns-5, 5), minmax(0, 1fr)); }
+}
+@media (min-width: 1280px) {
+  .md-shelf-grid { grid-template-columns: repeat(var(--homura-ui-columns-6, 6), minmax(0, 1fr)); }
+}
+@media (min-width: 1600px) {
+  .md-shelf-grid { grid-template-columns: repeat(var(--homura-ui-columns-8, 8), minmax(0, 1fr)); }
+}

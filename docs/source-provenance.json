@@ -1,0 +1,26 @@
+{
+  "project": "HOMURA custom edition",
+  "applicationVersion": "2.3.6",
+  "customReleaseTag": "v2.3.6-custom.20261205",
+  "upstream": {
+    "url": "https://github.com/Leon-Ning-san/HomuraReader",
+    "declaredVersion": "2.3.6",
+    "license": "MIT",
+    "copyrightNotices": ["Copyright (c) 2026 Leo NING", "Copyright (c) 2026 AkisameRin"],
+    "licenseUrlChecked": "https://raw.githubusercontent.com/Leon-Ning-san/HomuraReader/main/LICENSE",
+    "exactBaseCommit": null,
+    "exactBaseCommitStatus": "The local working source snapshot did not include .git metadata. No exact upstream base commit is asserted."
+  },
+  "modifications": [
+    "Shelf/category handling and responsive UI",
+    "Reading/chapter navigation and webtoon handling",
+    "Separate novel/manga page-transition defaults and reader gesture preferences",
+    "Persistent UI scale between 75 and 125 percent",
+    "Original settings overview quick groups with added controls in the detail page",
+    "Disabled in-app update requests/downloads/installation",
+    "Custom-edition documentation, third-party attribution and license packaging"
+  ],
+  "distributionScope": "Custom source snapshot and self-built Android arm64-v8a APK. No upstream Git history or upstream installer is included.",
+  "licenseFile": "LICENSE",
+  "thirdPartyManifest": "THIRD_PARTY.json"
+}

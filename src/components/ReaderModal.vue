@@ -1,0 +1,357 @@
+<template>
+  <!-- Reader Fullscreen Modal · 沉浸式：工具栏浮在画布上，默认自动隐藏 -->
+  <div
+    v-show="!!reader.currentBook"
+    class="reader-dismiss-layer reader-surface fixed inset-0 bg-[var(--md-reader-paper)] z-50 flex flex-col transition-colors duration-200"
+    :data-reader-mode="theme.readerSurfaceMode"
+    :inert="opening"
+  >
+    <div
+      v-if="isCompact && !!reader.currentBook && !nativePredictiveBackSupported"
+      class="reader-back-edge"
+      aria-hidden="true"
+      @pointerdown="onBackPointerDown"
+      @pointermove="onBackPointerMove"
+      @pointerup="onBackPointerUp"
+      @pointercancel="onBackPointerCancel"
+      @lostpointercapture="onBackPointerLostCapture"
+    ></div>
+
+    <div
+      ref="viewportRef"
+      class="relative flex-1 min-h-0 overflow-hidden"
+      @pointermove="onViewportPointerMove"
+      @pointerdown="onTouchStart"
+      @pointerup="onTouchEnd"
+      @pointercancel="cancelVerticalGesture"
+      @lostpointercapture="cancelVerticalGesture"
+    >
+      <template v-if="reader.currentBook">
+        <div
+          class="reader-stage-shell"
+          :class="{ 'is-obscured': ui.readerDrawerOpen }"
+          :inert="ui.readerDrawerOpen"
+        >
+          <WebtoonView
+            v-if="reader.layoutConfig.direction === 'vertical'"
+            :key="'webtoon-' + reader.currentBook?.id"
+            :opening="opening"
+            @first-frame="onFirstFrame"
+          />
+          <template v-else>
+            <PaginatedView
+              :key="'paginated-' + reader.currentBook?.type + '-' + reader.currentBook?.id"
+              :opening="opening"
+              @first-frame="onFirstFrame"
+            />
+            <!-- 左右翻页箭头：跟手翻页之外给鼠标用户一个落点，悬停边缘时浮现；RTL 下同步对调边界态与提示 -->
+            <button
+              v-if="!opening"
+              type="button"
+              class="reader-page-arrow is-prev"
+              :class="{ 'is-dim': leftArrowDim }"
+              :aria-disabled="leftArrowDim"
+              :title="leftArrowInverted ? t('下一页 (←)') : t('上一页 (←)')"
+              :aria-label="leftArrowInverted ? t('下一页') : t('上一页')"
+              @click="!leftArrowDim && reader.onLeftButtonClick()"
+            >
+              <MdIcon name="chevron_left" />
+            </button>
+            <button
+              v-if="!opening"
+              type="button"
+              class="reader-page-arrow is-next"
+              :class="{ 'is-dim': rightArrowDim }"
+              :aria-disabled="rightArrowDim"
+              :title="leftArrowInverted ? t('上一页 (→)') : t('下一页 (→)')"
+              :aria-label="leftArrowInverted ? t('上一页') : t('下一页')"
+              @click="!rightArrowDim && reader.onRightButtonClick()"
+            >
+              <MdIcon name="chevron_right" />
+            </button>
+          </template>
+
+        </div>
+      </template>
+
+      <Transition
+        enter-active-class="md-reader-bar-enter-active"
+        enter-from-class="-translate-y-2 opacity-0"
+        enter-to-class="translate-y-0 opacity-100"
+        leave-active-class="md-reader-bar-leave-active"
+        leave-from-class="translate-y-0 opacity-100"
+        leave-to-class="-translate-y-2 opacity-0"
+      >
+        <ReaderTopBar
+          v-if="reader.currentBook && !opening && ui.readerChromeVisible"
+          @back="dismissWithPredictiveBack"
+        />
+      </Transition>
+
+      <ReaderTocDrawer />
+      <ReaderSettingsDrawer />
+      <ReaderFontDrawer />
+      <ReaderImagePreview />
+      <Transition
+        enter-active-class="md-fade-enter-active"
+        enter-from-class="opacity-0"
+        enter-to-class="opacity-100"
+        leave-active-class="md-fade-leave-active"
+        leave-from-class="opacity-100"
+        leave-to-class="opacity-0"
+      >
+        <div
+          v-if="!opening && (reader.openingBook || reader.openError)"
+          class="md-reader-status"
+          :role="reader.openError ? 'alert' : 'status'"
+          :aria-live="reader.openError ? 'assertive' : 'polite'"
+        >
+          <span v-if="!reader.openError" class="md-reader-spinner" aria-hidden="true"></span>
+          <span class="md-reader-status-copy">{{ reader.openError || t('正在打开书本…') }}</span>
+          <button v-if="reader.openError" type="button" class="md-text-button" @click="reader.clearOpenError()">{{ t('关闭') }}</button>
+        </div>
+      </Transition>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+/* ============================================================================
+   HOMURA · 阅读器整屏遮罩
+   ----------------------------------------------------------------------------
+   画布铺满窗口，初次进入隐藏工具栏；点击画布或按 Esc 唤出顶栏和页脚。
+   唤出后，顶栏 2.2 秒无操作淡出，也可由鼠标靠近上边缘再次唤出；
+   触屏点中间区域切换顶栏，条漫模式轻点画布切换。
+   设置与目录改为左右抽屉，不再占用顶栏。
+   ========================================================================== */
+
+import { computed, shallowRef, watch, onBeforeUnmount } from 'vue';
+import { classifyReaderGesture } from '../services/readerGestures.ts';
+import { useReaderStore } from '../stores/reader.ts';
+import { useUiStore } from '../stores/ui.ts';
+import { useSettingsStore } from '../stores/settings.ts';
+import { useReaderControls } from '../composables/useReaderControls.ts';
+import { useThemeStore } from '../stores/theme.ts';
+import { useViewport } from '../composables/useViewport.ts';
+import { useShortcuts } from '../composables/useShortcuts.ts';
+import { useReaderBackDismiss } from '../composables/useReaderBackDismiss.ts';
+import { useVolumeKeys } from '../composables/useVolumeKeys.ts';
+import type { Book } from '../types.ts';
+import MdIcon from './MdIcon.vue';
+import ReaderTopBar from './ReaderTopBar.vue';
+import ReaderTocDrawer from './ReaderTocDrawer.vue';
+import { isAndroid } from '../services/platform.ts';
+import { readerImageAtPoint } from '../services/readerImagePreview.ts';
+import ReaderSettingsDrawer from './ReaderSettingsDrawer.vue';
+import ReaderFontDrawer from './ReaderFontDrawer.vue';
+import ReaderImagePreview from './ReaderImagePreview.vue';
+import PaginatedView from './PaginatedView.vue';
+import WebtoonView from './WebtoonView.vue';
+import { useI18n } from '../composables/useI18n.ts';
+
+const props = defineProps({ opening: Boolean, nativePredictiveBackSupported: Boolean });
+const emit = defineEmits<{
+  'first-frame': [book: Book, ready: boolean, cover: HTMLImageElement | null];
+  'cancel-opening': [];
+}>();
+
+function onFirstFrame(book: Book, ready: boolean, cover: HTMLImageElement | null = null) {
+  if (ready) reader.startReadingTime(book);
+  emit('first-frame', book, ready, cover);
+}
+
+const isOpening = () => props.opening;
+const cancelOpening = () => emit('cancel-opening');
+const { t } = useI18n();
+
+const reader = useReaderStore();
+const ui = useUiStore();
+const theme = useThemeStore();
+const { isCompact } = useViewport();
+const viewportRef = shallowRef<HTMLElement | null>(null);
+const settings = useSettingsStore();
+const { controls, tap: handleCanvasTap, cancelTap } = useReaderControls(reader, ui, settings, {
+  root: () => viewportRef.value?.querySelector<HTMLElement>('[data-reader-scroll]'),
+  blocked: () => props.opening || reader.layoutConfig.direction !== 'vertical'
+});
+const coverSlide = () => reader.transitionStyle === 'slide' && reader.layoutConfig.direction !== 'vertical';
+const leftArrowInverted = computed(() => reader.isNavigationInverted());
+const leftArrowDim = computed(() => !reader.currentCollection && (leftArrowInverted.value ? reader.atLastPage : reader.atFirstPage));
+const rightArrowDim = computed(() => !reader.currentCollection && (leftArrowInverted.value ? reader.atFirstPage : reader.atLastPage));
+
+const {
+  onPointerDown: onBackPointerDown,
+  onPointerMove: onBackPointerMove,
+  onPointerUp: onBackPointerUp,
+  onPointerCancel: onBackPointerCancel,
+  onPointerLostCapture: onBackPointerLostCapture,
+  dismissWithPredictiveBack,
+  readerDismissing
+} = useReaderBackDismiss(reader, ui, isOpening, cancelOpening);
+
+// 桌面：鼠标贴近上边缘唤出顶栏；顶栏可见时，移动鼠标会重新计时
+function onMouseMove(e: PointerEvent) {
+  if (e.pointerType !== 'mouse' || e.buttons) return;
+  if (!reader.currentBook || props.opening || ui.imagePreview || !ui.readerChromeEngaged) return;
+  const nearEdge = e.clientY <= 88;
+  if (nearEdge || ui.readerChromeVisible) ui.showChrome();
+}
+
+// 条漫保留原生纵向滚动，鼠标按住正文也可上下拖动，短点沿用四分区。
+const tapInfo = { active: false, pointerId: null as number | null, x: 0, y: 0, lastX: 0, lastY: 0, t: 0, maxDistance: 0, scrollTop: 0 };
+
+function onTouchStart(e: PointerEvent) {
+  if (reader.layoutConfig.direction !== 'vertical') return;
+  if (ui.readerDrawerOpen || props.opening || reader.openingBook) return;
+  if (e.isPrimary === false) {
+    cancelTap();
+    // 安卓条漫双指触控命中图片时直接进入图片预览，便于直接双指缩放。
+    if (isAndroid && controls.value.pinchZoom && e.pointerType === 'touch' && tapInfo.active && tapInfo.pointerId !== null) {
+      const target = readerImageAtPoint(viewportRef.value?.querySelector('[data-reader-scroll]'), e.clientX, e.clientY);
+      if (target) {
+        tapInfo.active = false;
+        ui.openImagePreview({
+          ...target,
+          openingPointers: [
+            { id: tapInfo.pointerId, x: tapInfo.lastX, y: tapInfo.lastY },
+            { id: e.pointerId, x: e.clientX, y: e.clientY }
+          ]
+        });
+      }
+    }
+    tapInfo.active = false;
+    return;
+  }
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  if ((e.target as HTMLElement | null)?.closest?.('button, input, a, select, textarea, [role="dialog"]')) return;
+  tapInfo.active = true;
+  tapInfo.pointerId = e.pointerId;
+  tapInfo.x = tapInfo.lastX = e.clientX;
+  tapInfo.y = tapInfo.lastY = e.clientY;
+  tapInfo.t = Date.now();
+  tapInfo.maxDistance = 0;
+  tapInfo.scrollTop = viewportRef.value!.querySelector('[data-reader-scroll]')?.scrollTop || 0;
+}
+
+function onViewportPointerMove(e: PointerEvent) {
+  onMouseMove(e);
+  if (!tapInfo.active || tapInfo.pointerId !== e.pointerId) return;
+  tapInfo.lastX = e.clientX;
+  tapInfo.lastY = e.clientY;
+  const dx = e.clientX - tapInfo.x;
+  const dy = e.clientY - tapInfo.y;
+  tapInfo.maxDistance = Math.max(tapInfo.maxDistance, Math.abs(dx), Math.abs(dy));
+  if (tapInfo.maxDistance >= 8) cancelTap();
+  if (e.pointerType === 'mouse' && Math.abs(dy) >= 8 && Math.abs(dy) > Math.abs(dx)) {
+    const root = viewportRef.value!.querySelector('[data-reader-scroll]');
+    if (root) root.scrollTop = tapInfo.scrollTop - dy;
+    e.preventDefault();
+    try { viewportRef.value!.setPointerCapture(e.pointerId); } catch (err) {}
+  }
+}
+
+function onTouchEnd(e: PointerEvent) {
+  if (!tapInfo.active || tapInfo.pointerId !== e.pointerId) return;
+  tapInfo.active = false;
+  const bounds = viewportRef.value!.getBoundingClientRect();
+  const result = classifyReaderGesture({ dx: e.clientX - tapInfo.x, dy: e.clientY - tapInfo.y, duration: Date.now() - tapInfo.t, maxDistance: tapInfo.maxDistance, width: bounds.width, x: e.clientX - bounds.left });
+  if (ui.readerDrawerOpen || result.type === 'cancel') { cancelTap(); return; }
+  if (result.type === 'tap') {
+    handleCanvasTap(e.clientX, e.clientY, bounds, e.pointerType);
+  } else {
+    cancelTap();
+    if (!controls.value.swipeTurnPage) return;
+    if (result.zone === 'left') reader.onLeftButtonClick();
+    else if (result.zone === 'right') reader.onRightButtonClick();
+  }
+}
+
+function cancelVerticalGesture() { tapInfo.active = false; cancelTap(); }
+
+// 阅读器隐藏 body 滚动前，记录页面滚动条宽度。部分 WebView 不支持
+// scrollbar-gutter，若只隐藏滚动条，返回结束时书架会被突然挤窄。
+function pageScrollsVertically() {
+  const root = document.documentElement;
+  return root.scrollHeight > root.clientHeight + 1 || window.scrollY > 0;
+}
+
+function measureScrollbarWidth() {
+  // 用 fixed 探针直接量 fixed 元素实际可用的视口宽度；overlay 滚动条为 0
+  return Math.max(0, Math.round(window.innerWidth - measureFixedViewportWidth()));
+}
+
+function measureFixedViewportWidth() {
+  const probe = document.createElement('div');
+  probe.style.cssText = [
+    'position:fixed',
+    'top:0',
+    'right:0',
+    'width:1px',
+    'height:1px',
+    'visibility:hidden',
+    'pointer-events:none'
+  ].join(';');
+  document.body.appendChild(probe);
+  const width = probe.getBoundingClientRect().right;
+  probe.remove();
+  return width;
+}
+
+function setReaderScrollLock(locked: boolean) {
+  if (isAndroid) return;
+  const html = document.documentElement;
+  const isLocked = html.classList.contains('reader-scroll-locked');
+  if (locked === isLocked) return;
+
+  if (locked) {
+    const scrollbarWidth = measureScrollbarWidth();
+    // stable gutter 在书架不足一屏时也可能占宽，锁滚动前一并保留。
+    if (scrollbarWidth > 0 || pageScrollsVertically()) {
+      html.style.setProperty(
+        '--homura-reader-scrollbar-width',
+        `${scrollbarWidth}px`
+      );
+      html.classList.add('reader-scroll-reserved');
+    }
+    html.classList.add('reader-scroll-locked');
+    // WKWebView 在滚动条隐藏后，scrollbar-gutter 可能与可见滚动条宽度不同。
+    // 按锁定后的真实可用宽度修正 fixed 按钮，避免退出阅读器时横向跳动。
+    const contentWidth = window.innerWidth - scrollbarWidth;
+    html.style.setProperty(
+      '--homura-reader-fab-offset',
+      `${measureFixedViewportWidth() - contentWidth}px`
+    );
+    return;
+  }
+
+  html.classList.remove('reader-scroll-locked');
+  html.classList.remove('reader-scroll-reserved');
+  html.style.removeProperty('--homura-reader-scrollbar-width');
+  html.style.removeProperty('--homura-reader-fab-offset');
+}
+
+// 确认退出时即恢复书架标题栏，与退场动画同帧开始；取消返回手势仍保留阅读配色。
+watch([() => !!reader.currentBook, readerDismissing], ([active, dismissing]) => {
+  theme.setReaderActive(active && !dismissing);
+}, { immediate: true, flush: 'sync' });
+
+// 加载首帧即收起根滚动条，飞行落点与揭幕后的视口共用同一宽度。
+watch([() => !!reader.currentBook, isOpening], ([active, opening]) => {
+  setReaderScrollLock(active || opening);
+});
+
+watch(() => reader.currentBook?.id, id => {
+  cancelVerticalGesture();
+  document.documentElement.classList.toggle('reader-active', !!id);
+  ui.resetReaderUi();
+});
+
+onBeforeUnmount(() => {
+  theme.setReaderActive(false);
+  setReaderScrollLock(false);
+  document.documentElement.classList.remove('reader-active');
+});
+
+useShortcuts(reader, viewportRef, dismissWithPredictiveBack, isOpening, cancelOpening, coverSlide);
+useVolumeKeys(reader, ui, isOpening);
+</script>

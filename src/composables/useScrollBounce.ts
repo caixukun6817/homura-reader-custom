@@ -1,0 +1,277 @@
+/* ============================================================================
+   HOMURA · 书架滚动回弹
+   ----------------------------------------------------------------------------
+   触摸到达顶部或底部后继续拖动时，书架内容带阻力位移；松手后沿弹簧曲线归位。
+   滚轮由系统处理，避免连续滚动时反复拉动整列书架。
+   这里直接写 DOM transform，不回灌响应式状态，避免滚动期间触发重渲染。
+   ========================================================================== */
+
+import { onBeforeUnmount, watch } from 'vue';
+
+const MAX_PULL = 48;
+const RESISTANCE = 0.55;
+const MAX_RAW_PULL = 180;
+const SETTLE_MS = 200;
+const CLICK_GUARD_MS = 420;
+const IGNORE_TARGET = 'input, textarea, select, [contenteditable], [data-no-scroll-bounce]';
+
+function prefersReducedMotion() {
+  return !!(typeof window !== 'undefined' &&
+    window.matchMedia &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+
+function rubberBand(distance: number) {
+  if (!distance) return 0;
+  const magnitude = Math.abs(distance);
+  const resisted = MAX_PULL * (1 - 1 / (magnitude * RESISTANCE / MAX_PULL + 1));
+  return Math.sign(distance) * resisted;
+}
+
+function isIgnoredTarget(target: EventTarget | null) {
+  return !!(target instanceof Element && target.closest(IGNORE_TARGET));
+}
+
+interface TouchState {
+  scroller: Element;
+  lastX: number;
+  lastY: number;
+  totalX: number;
+  totalY: number;
+  direction: number;
+  pulling: boolean;
+}
+
+export function useScrollBounce(targetRef: { value: HTMLElement | null }) {
+  let target: HTMLElement | null = null;
+  let touchState: TouchState | null = null;
+  let rawPull = 0;
+  let offset = 0;
+  let settleTimer: number | null = null;
+  let clickTimer: number | null = null;
+  let suppressClick = false;
+
+  function clearTimer(timer: number | null) {
+    if (timer) window.clearTimeout(timer);
+    return null;
+  }
+
+  function resolveScroller() {
+    if (!target) return null;
+    if (target.scrollHeight > target.clientHeight + 1) return target;
+    return document.scrollingElement || document.documentElement;
+  }
+
+  function boundaryOf(scroller: Element | null) {
+    if (!scroller) return { scrollable: false, top: false, bottom: false };
+    return {
+      scrollable: scroller.scrollHeight > scroller.clientHeight + 1,
+      top: scroller.scrollTop <= 1,
+      bottom: scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1
+    };
+  }
+
+  function beginVisual() {
+    if (!target) return;
+    settleTimer = clearTimer(settleTimer);
+    target.style.transition = 'none';
+    target.style.willChange = 'transform';
+  }
+
+  function writeOffset(value: number) {
+    offset = value;
+    if (!target) return;
+    if (!value) {
+      target.style.transform = '';
+      return;
+    }
+    target.style.transform = `translate3d(0, ${value.toFixed(2)}px, 0)`;
+  }
+
+  function resetVisual() {
+    settleTimer = clearTimer(settleTimer);
+    rawPull = 0;
+    offset = 0;
+    if (!target) return;
+    target.style.transition = '';
+    target.style.transform = '';
+    target.style.willChange = '';
+  }
+
+  function settle() {
+    if (!target || Math.abs(offset) < 0.5) {
+      resetVisual();
+      return;
+    }
+    rawPull = 0;
+    if (prefersReducedMotion()) {
+      resetVisual();
+      return;
+    }
+    target.style.transition = `transform ${SETTLE_MS}ms var(--md-ease-spring)`;
+    target.style.transform = 'translate3d(0, 0, 0)';
+    target.style.willChange = 'transform';
+    offset = 0;
+    settleTimer = window.setTimeout(resetVisual, SETTLE_MS + 60);
+  }
+
+  function armClickGuard() {
+    suppressClick = true;
+    clickTimer = clearTimer(clickTimer);
+    clickTimer = window.setTimeout(() => {
+      suppressClick = false;
+      clickTimer = null;
+    }, CLICK_GUARD_MS);
+  }
+
+  function onDocumentClick(event: MouseEvent) {
+    if (!suppressClick) return;
+    suppressClick = false;
+    clickTimer = clearTimer(clickTimer);
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  function onTouchStart(event: TouchEvent) {
+    touchState = null;
+    if (event.touches.length !== 1 || prefersReducedMotion() || isIgnoredTarget(event.target)) return;
+    const scroller = resolveScroller();
+    if (!scroller || !boundaryOf(scroller).scrollable) return;
+
+    resetVisual();
+    const touch = event.touches[0];
+    touchState = {
+      scroller,
+      lastX: touch.clientX,
+      lastY: touch.clientY,
+      totalX: 0,
+      totalY: 0,
+      direction: 0,
+      pulling: false
+    };
+  }
+
+  function onTouchMove(event: TouchEvent) {
+    if (!touchState) return;
+    if (event.defaultPrevented) {
+      touchState = null;
+      resetVisual();
+      return;
+    }
+    if (event.touches.length !== 1) {
+      onTouchCancel();
+      return;
+    }
+
+    const touch = event.touches[0];
+    const dx = touch.clientX - touchState.lastX;
+    const dy = touch.clientY - touchState.lastY;
+    touchState.lastX = touch.clientX;
+    touchState.lastY = touch.clientY;
+    touchState.totalX += dx;
+    touchState.totalY += dy;
+
+    if (!touchState.pulling) {
+      const horizontal = Math.abs(touchState.totalX);
+      const vertical = Math.abs(touchState.totalY);
+      if (vertical < 4 || vertical <= horizontal * 1.15) return;
+
+      const boundary = boundaryOf(touchState.scroller);
+      const direction = touchState.totalY > 0 ? 1 : -1;
+      const atEdge = direction > 0 ? boundary.top : boundary.bottom;
+      if (!boundary.scrollable || !atEdge || !event.cancelable) return;
+
+      touchState.direction = direction;
+      touchState.pulling = true;
+      beginVisual();
+    }
+
+    if (!event.cancelable) return;
+
+    const boundary = boundaryOf(touchState.scroller);
+    const stillAtEdge = touchState.direction > 0 ? boundary.top : boundary.bottom;
+    if (!stillAtEdge) {
+      rawPull = 0;
+      writeOffset(0);
+      event.preventDefault();
+      return;
+    }
+
+    const nextPull = touchState.direction > 0
+      ? Math.max(0, Math.min(MAX_RAW_PULL, rawPull + dy))
+      : Math.max(-MAX_RAW_PULL, Math.min(0, rawPull + dy));
+
+    // 反向推回零点后交还给原生滚动，避免拉一下就要松手才能继续翻
+    if (rawPull !== 0 && nextPull === 0 && dy * touchState.direction < 0) {
+      touchState.pulling = false;
+      touchState.totalX = 0;
+      touchState.totalY = 0;
+      rawPull = 0;
+      writeOffset(0);
+      return;
+    }
+
+    rawPull = nextPull;
+    event.preventDefault();
+    writeOffset(rubberBand(rawPull));
+  }
+
+  function finishTouch(allowClick = true) {
+    const pulled = !!(touchState && touchState.pulling && Math.abs(offset) >= 0.5);
+    touchState = null;
+    if (!pulled) {
+      resetVisual();
+      return;
+    }
+    if (allowClick) armClickGuard();
+    settle();
+  }
+
+  function onTouchEnd(event: TouchEvent) {
+    if (!touchState) return;
+    const pulled = touchState.pulling && Math.abs(offset) >= 0.5;
+    if (pulled && event.cancelable) event.preventDefault();
+    finishTouch(true);
+  }
+
+  function onTouchCancel() {
+    if (!touchState) return;
+    finishTouch(false);
+  }
+
+  function unbind() {
+    if (target) {
+      target.removeEventListener('touchstart', onTouchStart);
+      target.removeEventListener('touchmove', onTouchMove);
+      target.removeEventListener('touchend', onTouchEnd);
+      target.removeEventListener('touchcancel', onTouchCancel);
+    }
+    document.removeEventListener('click', onDocumentClick, true);
+    touchState = null;
+    rawPull = 0;
+    offset = 0;
+    suppressClick = false;
+    settleTimer = clearTimer(settleTimer);
+    clickTimer = clearTimer(clickTimer);
+    if (target) {
+      target.style.transition = '';
+      target.style.transform = '';
+      target.style.willChange = '';
+    }
+    target = null;
+  }
+
+  function bind(element: HTMLElement | null) {
+    unbind();
+    if (!element) return;
+    target = element;
+    target.addEventListener('touchstart', onTouchStart, { passive: true });
+    target.addEventListener('touchmove', onTouchMove, { passive: false });
+    target.addEventListener('touchend', onTouchEnd, { passive: false });
+    target.addEventListener('touchcancel', onTouchCancel, { passive: false });
+    document.addEventListener('click', onDocumentClick, true);
+  }
+
+  watch(() => targetRef.value, bind, { immediate: true, flush: 'post' });
+  onBeforeUnmount(unbind);
+}

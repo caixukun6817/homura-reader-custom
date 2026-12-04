@@ -1,0 +1,6 @@
+target
+/Cargo.lock
+/.cargo/config
+
+# HOMURA：发布对应源码时保留随包的锁文件，Rust 实现不变。
+!/Cargo.lock

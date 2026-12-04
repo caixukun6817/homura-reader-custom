@@ -1,0 +1,486 @@
+/* ============================================================================
+   HOMURA · 书架 → 阅读器共享封面
+   ========================================================================== */
+
+import { prefersReducedMotion } from './spring.ts';
+import { isAndroid } from './platform.ts';
+
+const OPEN_EASE = 'cubic-bezier(0.27, 0.68, 0.42, 1)';
+const SHELF_FLIGHT_MS = 610;
+export const READER_OPEN_SPRINT_MS = 105;
+export const READER_OPEN_FAST_MS = 80;
+export const READER_OPEN_CLEAR_MS = 108;
+const EXPAND_MS = 450;
+const OPEN_WATCHDOG_MS = 1500;
+const FULL_CLIP = 'inset(0px round 0px)';
+
+// 解析求解 OPEN_EASE (0.27, 0.68, 0.42, 1)，用于反缩放关键帧与无回流位置估算。
+function evalOpenEase(t: number) {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  const cx = 3 * 0.27;
+  const bx = 3 * (0.42 - 0.27) - cx;
+  const ax = 1 - cx - bx;
+  let s = t;
+  for (let i = 0; i < 6; i++) {
+    const dx = (3 * ax * s + 2 * bx) * s + cx;
+    if (Math.abs(dx) < 1e-6) break;
+    const x = ((ax * s + bx) * s + cx) * s;
+    s = Math.min(1, Math.max(0, s - (x - t) / dx));
+  }
+  const cy = 3 * 0.68;
+  const by = 3 * (1 - 0.68) - cy;
+  const ay = 1 - cy - by;
+  return ((ay * s + by) * s + cy) * s;
+}
+
+export function advanceReaderProgress(display: number, rendering: boolean, dt: number, trickle: boolean) {
+  const stageTarget = rendering ? 68 : 28;
+  const softCap = rendering ? 92 : 72;
+  const chased = display + Math.max(0, stageTarget - display) * -Math.expm1(-5.4 * dt);
+  return trickle ? chased + Math.max(0, softCap - chased) * -Math.expm1(-0.36 * dt) : chased;
+}
+
+export function sprintReaderProgress(from: number, elapsed: number) {
+  if (elapsed >= READER_OPEN_SPRINT_MS) return 100;
+  const t = elapsed / READER_OPEN_SPRINT_MS;
+  return from + (100 - from) * Math.expm1(-3.6 * t) / Math.expm1(-3.6);
+}
+
+export interface ReaderOpeningFrame {
+  mask: HTMLElement;
+  cover: HTMLImageElement | null;
+  knownCover: boolean;
+}
+
+export function waitForOpeningPaint(signal: AbortSignal) {
+  if (signal.aborted || document.hidden) return Promise.resolve();
+  return new Promise<void>(resolve => {
+    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(finish); });
+    function finish() {
+      cancelAnimationFrame(frame);
+      signal.removeEventListener('abort', finish);
+      document.removeEventListener('visibilitychange', finish);
+      resolve();
+    }
+    signal.addEventListener('abort', finish, { once: true });
+    document.addEventListener('visibilitychange', finish, { once: true });
+  });
+}
+
+export async function decodeVisibleReaderImages(content: HTMLElement, viewport: HTMLElement) {
+  const bounds = viewport.getBoundingClientRect();
+  const candidates: HTMLImageElement[] = [...content.querySelectorAll('img')];
+  content.querySelectorAll<HTMLElement>('.epub-column-host').forEach(host => {
+    if (host.shadowRoot) candidates.push(...host.shadowRoot.querySelectorAll('img'));
+  });
+  const visible = candidates.filter(image => {
+    const rect = image.getBoundingClientRect();
+    return rect.bottom > bounds.top && rect.top < bounds.bottom
+      && rect.right > bounds.left && rect.left < bounds.right;
+  });
+  await Promise.allSettled(visible.map(async image => {
+    image.loading = 'eager';
+    await image.decode?.();
+  }));
+}
+
+export function standaloneCover(flow: HTMLElement | null) {
+  if (!flow) return null;
+  const scope: ParentNode = flow.shadowRoot?.querySelector('.epub-doc') || flow;
+  if ((scope as Element).textContent?.trim() || scope.querySelector('svg, image, video, canvas, hr')) return null;
+  const images = scope.querySelectorAll('img');
+  return images.length === 1 ? images[0] : null;
+}
+
+export function playShelfToReaderSplash(source: HTMLElement, target: HTMLElement, layer: HTMLElement, lowPower = isAndroid) {
+  if (prefersReducedMotion() || typeof target.animate !== 'function') return null;
+  const from = source.getBoundingClientRect();
+  const to = target.getBoundingClientRect();
+  const bounds = layer.getBoundingClientRect();
+  if (!from.width || !from.height || !to.width || !to.height) return null;
+
+  // 保持图片等比缩放。起点用书架的裁切范围，沿途逐步展开至完整封面。
+  const scale = Math.max(from.width / to.width, from.height / to.height);
+  const x = from.left + from.width / 2 - (to.left + to.width / 2);
+  const y = from.top + from.height / 2 - (to.top + to.height / 2);
+  const clipX = Math.max(0, (to.width - from.width / scale) / 2);
+  const clipY = Math.max(0, (to.height - from.height / scale) / 2);
+  const sourceRadius = parseFloat(getComputedStyle(source).borderTopLeftRadius) || 0;
+  const targetRadius = parseFloat(getComputedStyle(target).borderTopLeftRadius) || 0;
+  const fromBottom = from.bottom ?? (from.top + from.height);
+  const toBottom = to.bottom ?? (to.top + to.height);
+
+  const flight = document.createElement('div');
+  flight.className = 'rlp-flying-cover';
+  flight.setAttribute('aria-hidden', 'true');
+  Object.assign(flight.style, {
+    position: 'absolute',
+    left: `${to.left - bounds.left}px`,
+    top: `${to.top - bounds.top}px`,
+    width: `${to.width}px`,
+    height: `${to.height}px`,
+    pointerEvents: 'none',
+    willChange: 'transform',
+    ...(lowPower
+      ? { boxShadow: 'var(--rlp-flight-box-shadow)', borderRadius: `${targetRadius}px`, overflow: 'hidden' }
+      : { filter: 'var(--rlp-flight-shadow)' })
+  });
+  const face = target.cloneNode(true) as HTMLElement;
+  Object.assign(face.style, { width: '100%', height: '100%', borderRadius: '0' });
+  flight.append(face);
+  layer.append(flight);
+
+  const sourceOpacity = source.style.opacity;
+  const targetOpacity = target.style.opacity;
+  const timing = { duration: SHELF_FLIGHT_MS, easing: OPEN_EASE, fill: 'both' } as const;
+  let movement: Animation;
+  let secondary: Animation | null = null;
+  let sampledEase = false;
+
+  if (lowPower) {
+    const sx0 = from.width / to.width;
+    const sy0 = from.height / to.height;
+    if (Math.abs(sx0 - sy0) < 0.04) {
+      movement = flight.animate([
+        { transform: `translate3d(${x}px, ${y}px, 0) scale(${scale})` },
+        { transform: 'translate3d(0px, 0px, 0) scale(1)' }
+      ], timing);
+    } else {
+      sampledEase = true;
+      face.style.transformOrigin = 'center center';
+      face.style.willChange = 'transform';
+      const steps = 16;
+      const flightFrames: Keyframe[] = [];
+      const faceFrames: Keyframe[] = [];
+      for (let i = 0; i <= steps; i++) {
+        const u = evalOpenEase(i / steps);
+        const sx = sx0 + (1 - sx0) * u;
+        const sy = sy0 + (1 - sy0) * u;
+        const s = scale + (1 - scale) * u;
+        flightFrames.push({
+          transform: `translate3d(${x * (1 - u)}px, ${y * (1 - u)}px, 0) scale(${sx}, ${sy})`
+        });
+        faceFrames.push({
+          transform: `scale(${s / sx}, ${s / sy})`
+        });
+      }
+      const sampledTiming = { duration: SHELF_FLIGHT_MS, easing: 'linear', fill: 'both' } as const;
+      movement = flight.animate(flightFrames, sampledTiming);
+      secondary = face.animate(faceFrames, sampledTiming);
+    }
+  } else {
+    movement = flight.animate([
+      { transform: `translate(${x}px, ${y}px) scale(${scale})` },
+      { transform: 'translate(0, 0) scale(1)' }
+    ], timing);
+    secondary = face.animate([
+      { clipPath: `inset(${clipY}px ${clipX}px round ${sourceRadius / scale}px)` },
+      { clipPath: `inset(0px 0px round ${targetRadius}px)` }
+    ], timing);
+  }
+  source.style.opacity = '0';
+  target.style.opacity = '0';
+
+  function finish() {
+    if (!flight.isConnected) return;
+    window.removeEventListener('resize', finish);
+    source.style.opacity = sourceOpacity;
+    target.style.opacity = targetOpacity;
+    flight.remove();
+    movement.cancel();
+    secondary?.cancel();
+  }
+
+  window.addEventListener('resize', finish, { once: true });
+  return {
+    // 落位和静态封面交接在同一次 DOM 更新中完成。
+    finished: movement.finished.then(finish, () => {}),
+    cancel: finish,
+    get bottom() {
+      const progress = movement.effect?.getComputedTiming?.().progress;
+      if (typeof progress === 'number' && Number.isFinite(progress)) {
+        const eased = sampledEase ? evalOpenEase(progress) : progress;
+        return fromBottom + (toBottom - fromBottom) * eased;
+      }
+      return flight.isConnected ? flight.getBoundingClientRect().bottom : toBottom;
+    },
+    settleWithin(duration: number) {
+      const remaining = timing.duration - Number(movement.currentTime || 0);
+      if (remaining <= duration) return;
+      movement.updatePlaybackRate(remaining / duration);
+      secondary?.updatePlaybackRate(remaining / duration);
+    }
+  };
+}
+
+function clipFrom(rect: DOMRect, bounds: DOMRect, radius: number) {
+  return `inset(${rect.top - bounds.top}px ${bounds.right - rect.right}px ${bounds.bottom - rect.bottom}px ${rect.left - bounds.left}px round ${radius}px)`;
+}
+
+function matchCover(source: HTMLImageElement, target: HTMLImageElement, known: boolean) {
+  if (!source.naturalWidth || !target.naturalWidth || !source.naturalHeight || !target.naturalHeight) return false;
+  const ratio = (source.naturalWidth / source.naturalHeight) / (target.naturalWidth / target.naturalHeight);
+  if (Math.abs(ratio - 1) > 0.05) return false;
+  if (known || source.currentSrc === target.currentSrc) return true;
+  // 书架通常存的是缩略图，URL 不同。小图采样也能区分 EPUB 封面与卷首的其它插图。
+  const canvas = document.createElement('canvas');
+  canvas.width = 12;
+  canvas.height = 24;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (!context) return false;
+  try {
+    context.drawImage(source, 0, 0, 12, 12);
+    context.drawImage(target, 0, 12, 12, 12);
+    const { data } = context.getImageData(0, 0, 12, 24);
+    const half = data.length / 2;
+    let error = 0;
+    for (let index = 0; index < half; index++) error += Math.abs(data[index] - data[index + half]);
+    return error / half < 7;
+  } catch {
+    return false;
+  }
+}
+
+function sharedCover(target: HTMLImageElement, bounds: DOMRect) {
+  const box = target.getBoundingClientRect();
+  const viewport = target.closest('[data-reader-scroll]')?.getBoundingClientRect() || bounds;
+  const style = getComputedStyle(target);
+  const { objectFit, objectPosition, backgroundColor, boxShadow } = style;
+  if (!box.width || !box.height || !['fill', 'contain', 'scale-down'].includes(objectFit)) return null;
+
+  // 窄屏的 img 盒子可能比 object-fit: contain 实际画出的图片更高。
+  const scale = Math.min(box.width / target.naturalWidth, box.height / target.naturalHeight);
+  const fit = objectFit === 'scale-down' ? Math.min(1, scale) : scale;
+  const width = objectFit === 'fill' ? box.width : target.naturalWidth * fit;
+  const height = objectFit === 'fill' ? box.height : target.naturalHeight * fit;
+  const xInset = (box.width - width) / 2;
+  const yInset = (box.height - height) / 2;
+  const radius = parseFloat(style.borderTopLeftRadius) || 0;
+  if (Math.max(xInset, yInset) > 0.5) {
+    if (objectPosition !== '50% 50%' || backgroundColor !== 'rgba(0, 0, 0, 0)' || boxShadow !== 'none'
+      || Math.max(xInset, yInset) < radius) return null;
+  }
+  const rect = new DOMRect(box.left + xInset, box.top + yInset, width, height);
+  if (rect.top < viewport.top - 0.5 || rect.bottom > viewport.bottom + 0.5
+    || rect.left < viewport.left - 0.5 || rect.right > viewport.right + 0.5) return null;
+  return { target, rect, style };
+}
+
+export function playReaderOpening({
+  backdrop, underlay, face, shadow, meta, frame, flightFinished, onExpand, onFinish, lowPower = isAndroid
+}: {
+  backdrop: HTMLElement;
+  underlay: HTMLElement;
+  face: HTMLElement;
+  shadow: HTMLElement;
+  meta: HTMLElement;
+  frame: ReaderOpeningFrame;
+  flightFinished?: Promise<void>;
+  onExpand: () => void;
+  onFinish: () => void;
+  lowPower?: boolean;
+}) {
+  const { mask, cover: target } = frame;
+  if (!mask.isConnected || typeof meta.animate !== 'function' || prefersReducedMotion()) return null;
+  const animations: Animation[] = [];
+  const restore: Array<() => void> = [];
+  const paint = new AbortController();
+  let releaseWaits!: () => void;
+  const interrupted = new Promise<void>(resolve => { releaseWaits = resolve; });
+  let forced = false;
+
+  function setStyle(element: HTMLElement, property: string, value: string) {
+    const original = element.style.getPropertyValue(property);
+    element.style.setProperty(property, value);
+    restore.push(() => element.style.setProperty(property, original));
+  }
+
+  function animate(element: HTMLElement, keyframes: Keyframe[], duration = EXPAND_MS) {
+    const animation = element.animate(keyframes, { duration: forced ? 0 : duration, easing: OPEN_EASE, fill: 'both' });
+    animation.finished.catch(() => {});
+    animations.push(animation);
+    return animation;
+  }
+
+  function forceEnd() {
+    forced = true;
+    for (const animation of animations) animation.finish();
+    releaseWaits();
+  }
+
+  const timer = window.setTimeout(forceEnd, OPEN_WATCHDOG_MS);
+  window.addEventListener('resize', forceEnd, { once: true });
+
+  function stop() {
+    if (paint.signal.aborted) return;
+    paint.abort();
+    releaseWaits();
+    window.clearTimeout(timer);
+    window.removeEventListener('resize', forceEnd);
+    animations.forEach(animation => animation.cancel());
+    restore.reverse().forEach(reset => reset());
+  }
+
+  async function prepareCover() {
+    const source = face.querySelector('img');
+    if (!source || !target?.naturalWidth || !target.isConnected) return null;
+    if (!sharedCover(target, mask.getBoundingClientRect())) return null;
+    try {
+      if (!source.naturalWidth) await source.decode();
+      const url = target.currentSrc || target.src;
+      const checkNativeCover = !frame.knownCover && /^(asset:\/\/|https?:\/\/asset\.)localhost\//.test(url);
+      if (!checkNativeCover && !matchCover(source, target, frame.knownCover)) return null;
+      const copy = new Image();
+      // asset 页图平时不请求 CORS。仅在需要像素比对时请求可读副本。
+      if (checkNativeCover) copy.crossOrigin = 'anonymous';
+      copy.src = url;
+      await copy.decode();
+      return !checkNativeCover || matchCover(source, copy, false) ? copy : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function run() {
+    const metaStyle = getComputedStyle(meta);
+    const clear = animate(meta, [
+      { opacity: metaStyle.opacity, transform: metaStyle.transform },
+      { opacity: 0, transform: 'translate(-50%, 7px)' }
+    ], READER_OPEN_CLEAR_MS);
+    const [copy] = await Promise.race([
+      Promise.all([prepareCover(), clear.finished, flightFinished]),
+      interrupted.then(() => [null] as const)
+    ]);
+    if (paint.signal.aborted) return;
+
+    const bounds = mask.getBoundingClientRect();
+    const from = face.getBoundingClientRect();
+    const radius = parseFloat(getComputedStyle(face).borderTopLeftRadius) || 0;
+    const shared = copy && target?.isConnected ? sharedCover(target, bounds) : null;
+    onExpand();
+    if (!from.width || !from.height || !bounds.width || !bounds.height || !mask.isConnected) {
+      setStyle(mask, 'clip-path', FULL_CLIP);
+      setStyle(mask, 'opacity', '1');
+      await waitForOpeningPaint(paint.signal);
+      if (!paint.signal.aborted) onFinish();
+      return;
+    }
+
+    const to = shared?.rect ?? bounds;
+    const targetRadius = shared ? (parseFloat(shared.style.borderTopLeftRadius) || 0) : 0;
+    const endLocalRadius = targetRadius > 0
+      ? targetRadius / Math.max(1, (to.width / from.width + to.height / from.height) / 2)
+      : 0;
+    const endClip = endLocalRadius > 0 ? `inset(0px round ${endLocalRadius.toFixed(2)}px)` : FULL_CLIP;
+    const start = animations.length;
+
+    if (lowPower) {
+      if (shared && copy) {
+        const { filter, backgroundColor } = shared.style;
+        Object.assign(copy.style, {
+          position: 'absolute', inset: '0', display: 'block',
+          width: '100%', height: '100%', objectFit: 'fill', filter, backgroundColor
+        });
+        const source = face.querySelector('img');
+        if (source) setStyle(source, 'visibility', 'hidden');
+        face.append(copy);
+        restore.push(() => copy.remove());
+        setStyle(shared.target, 'opacity', '0');
+        setStyle(mask, 'clip-path', 'none');
+        setStyle(mask, 'opacity', '1');
+        animate(backdrop, [{ opacity: 1 }, { opacity: 0 }], EXPAND_MS * 0.65);
+        animate(face, [
+          { transform: 'translate3d(0px, 0px, 0px) scale(1, 1)' },
+          { transform: `translate3d(${to.left - from.left}px, ${to.top - from.top}px, 0px) scale(${to.width / from.width}, ${to.height / from.height})` }
+        ]);
+        if (radius > 0 || endLocalRadius > 0) {
+          setStyle(face, 'border-radius', '0px');
+          animate(face, [
+            { clipPath: `inset(0px round ${radius}px)` },
+            { clipPath: endClip }
+          ]);
+        }
+        animate(shadow, [{ opacity: 1 }, { opacity: 0 }], Math.round(EXPAND_MS * 0.35));
+      } else {
+        const originX = from.left + from.width / 2 - bounds.left;
+        const originY = from.top + from.height / 2 - bounds.top;
+        setStyle(mask, 'clip-path', 'none');
+        setStyle(mask, 'transform-origin', `${originX}px ${originY}px`);
+        setStyle(backdrop, 'visibility', 'hidden');
+        setStyle(underlay, 'visibility', 'visible');
+        const tint = underlay.firstElementChild;
+        if (tint instanceof HTMLElement) animate(tint, [{ opacity: 1 }, { opacity: 0 }], Math.round(EXPAND_MS * 0.55));
+        animate(mask, [
+          { transform: 'translate3d(0px, 0px, 0px) scale(0.92)' },
+          { transform: 'translate3d(0px, 0px, 0px) scale(1)' }
+        ], Math.round(EXPAND_MS * 0.85));
+        animate(mask, [{ opacity: 0 }, { opacity: 1 }], Math.round(EXPAND_MS * 0.55));
+        animate(face, [
+          { transform: 'translate3d(0px, 0px, 0px) scale(1)' },
+          { transform: 'translate3d(0px, 0px, 0px) scale(1.16)' }
+        ], Math.round(EXPAND_MS * 0.5));
+        animate(face, [{ opacity: 1 }, { opacity: 0 }], Math.round(EXPAND_MS * 0.42));
+        animate(shadow, [{ opacity: 1 }, { opacity: 0 }], Math.round(EXPAND_MS * 0.35));
+      }
+    } else {
+      const movement = [
+        { transform: 'translate(0px, 0px) scale(1, 1)' },
+        { transform: `translate(${to.left - from.left}px, ${to.top - from.top}px) scale(${to.width / from.width}, ${to.height / from.height})` }
+      ];
+      const crop = [
+        { clipPath: `inset(0px round ${radius}px)` },
+        { clipPath: endClip }
+      ];
+
+      if (shared && copy) {
+        const { filter, backgroundColor } = shared.style;
+        Object.assign(copy.style, {
+          position: 'absolute', inset: '0', display: 'block',
+          width: '100%', height: '100%', objectFit: 'fill', filter, backgroundColor
+        });
+        const source = face.querySelector('img');
+        if (source) setStyle(source, 'visibility', 'hidden');
+        face.append(copy);
+        restore.push(() => copy.remove());
+        // 展开时只绘制加载封面。真实首屏仍留在原来的阅读层和位置。
+        setStyle(shared.target, 'opacity', '0');
+        setStyle(mask, 'clip-path', FULL_CLIP);
+        animate(backdrop, [{ opacity: 1 }, { opacity: 0 }], EXPAND_MS * 0.65);
+      } else {
+        animate(mask, [
+          { clipPath: clipFrom(from, bounds, radius) },
+          { clipPath: FULL_CLIP }
+        ]);
+        setStyle(backdrop, 'visibility', 'hidden');
+        setStyle(underlay, 'visibility', 'visible');
+        const tint = underlay.firstElementChild;
+        if (tint instanceof HTMLElement) animate(tint, [{ opacity: 1 }, { opacity: 0 }], EXPAND_MS * 0.55);
+        animate(face, [{ opacity: 1 }, { opacity: 0 }], EXPAND_MS * 0.45);
+      }
+
+      setStyle(face, 'border-radius', '0px');
+      animate(face, movement);
+      animate(face, crop);
+      animate(shadow, movement);
+      animate(shadow, [{ opacity: 1 }, { opacity: 0 }], EXPAND_MS * 0.55);
+    }
+    await Promise.all(animations.slice(start).map(animation => animation.finished));
+    if (lowPower && shared && copy && !paint.signal.aborted) {
+      // 在加载封面正下方先让真实首屏满不透明度落位，再跨过一次绘制移除加载层。
+      shared.target.style.setProperty('opacity', '1');
+    }
+    // 保持 fill 终点跨过一次绘制，再同帧移除加载页并交还封面。
+    await waitForOpeningPaint(paint.signal);
+    if (!paint.signal.aborted) onFinish();
+  }
+
+  void run().catch(async () => {
+    if (paint.signal.aborted) return;
+    setStyle(mask, 'clip-path', FULL_CLIP);
+    setStyle(mask, 'opacity', '1');
+    await waitForOpeningPaint(paint.signal);
+    if (!paint.signal.aborted) onFinish();
+  });
+  return { cancel: stop };
+}

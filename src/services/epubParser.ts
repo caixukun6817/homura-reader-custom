@@ -1,0 +1,1041 @@
+/* ============================================================================
+   HOMURA · EPUB 解析核心
+   ----------------------------------------------------------------------------
+   JSZip 与原生 ZIP 通道只负责提供文本和 Blob，这里统一处理
+   container、OPF、spine、漫画判定及正文清洗，保证两条存储后端行为一致。
+   ========================================================================== */
+
+import JSZip from 'jszip';
+import type { Book } from '../types.ts';
+import { openRemoteZip } from './remoteZip.ts';
+import { sanitizeEpubHtml, sanitizeShadowEpubHtml } from './sanitize.ts';
+import { sanitizeEpubCss } from './epubCss.ts';
+import { shouldReadEpubAsManga, TEXT_CHAPTER_MIN_LENGTH } from './epubType.ts';
+import {
+  clearNativeArchiveBookCache,
+  closeNativeArchive,
+  openNativeDocument,
+  NATIVE_ONLY_ARCHIVE_BYTES,
+  readNativePageBlob,
+  readNativeTextBatch,
+  shouldFallbackNativeArchive
+} from './nativeArchive.ts';
+
+const NATIVE_TEXT_BATCH_SIZE = 128;
+// 导入时只抽样 spine 与封面；采样贴近判型阈值时再回退全量解析。
+const METADATA_SAMPLE_LIMIT = 10;
+const METADATA_MIN_SAMPLE = 8;
+const METADATA_COVER_SCAN_PAGES = 4;
+
+/** EPUB 存档适配层：JSZip 与原生 ZIP 同构 */
+export interface EpubArchive {
+  kind: 'jszip' | 'native' | 'remote';
+  zipContent?: Pick<JSZip, 'file'> | import('./remoteZip.ts').RemoteZip;
+  archiveId?: string;
+  nativeArchivePath?: string;
+  entryIndexByPath?: Map<string, number>;
+  hasPath(path: string): boolean;
+  resolvePath(candidates: string[]): string | null;
+  readTexts(paths: string[]): Promise<(string | null)[]>;
+  readBlobByPath(path: string): Promise<Blob | null>;
+  makePageItem(path: string, url: string | null): Record<string, unknown>;
+  bookFields(): Record<string, unknown>;
+}
+
+/** 解析出的 OPF 包信息 */
+interface EpubPackage {
+  parser: DOMParser;
+  opfDoc: Document;
+  opfPath: string;
+  opfDir: string;
+  manifest: Record<string, { id: string | null; href: string | null; mediaType: string; properties: string; path?: string }>;
+  spine: Array<{ id: string | null; href: string | null; path: string }>;
+  bookTitle: string;
+  bookAuthor?: string;
+}
+
+/** 原生 ZIP 条目 */
+interface NativeZipEntry {
+  path?: string;
+  name?: string;
+  index?: number;
+  width?: number;
+  height?: number;
+}
+
+/** 封面字段 */
+interface EpubCoverFields {
+  cover: string | null;
+  coverBlob: Blob | null;
+  coverNative: { archivePath?: string; entryPath?: string } | null;
+}
+
+function resolveRelativePath(basePath: string, relativePath: string) {
+  const baseDir = basePath.includes('/') ? basePath.substring(0, basePath.lastIndexOf('/') + 1) : '';
+  const stack = baseDir.split('/').filter(Boolean);
+  const parts = relativePath.split('/');
+  for (const part of parts) {
+    if (part === '..') stack.pop();
+    else if (part !== '.' && part !== '') stack.push(part);
+  }
+  return stack.join('/');
+}
+
+function safeDecodePath(path: string) {
+  try {
+    return decodeURIComponent(path);
+  } catch (err) {
+    return path;
+  }
+}
+
+export function makeEpubId() {
+  return 'epub_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+}
+
+export function epubTitleFromFileName(name: unknown) {
+  return String(name || 'book.epub').replace(/(\.kepub)?\.epub$/i, '');
+}
+
+const NATIVE_MANGA_MANIFEST_VERSION = 1;
+
+// EPUB 漫画的页序与图片尺寸在导入时已经完整解析过，顺手存成轻量清单。
+// 首次打开只按 ZIP 条目索引取图，不再重新解析全书 XHTML、扫描图片头。
+export function createNativeMangaManifest(book: Book | null | undefined) {
+  if (book?.type !== 'manga' || (book?.format !== 'epub' && book?.format !== 'cbz')) return null;
+  // 章节随页清单一并缓存：冷启动走快路径重建页项时，章节不能丢，
+  // 否则按话分目录的漫画会被重新当成一本整体。
+  const items: {
+    index: number;
+    width: number;
+    height: number;
+    chapterIndex?: number;
+    chapterTitle?: string;
+  }[] = [];
+  for (const item of (book.pageItems || []) as Array<{
+    nativeIndex?: number;
+    imageWidth?: number;
+    imageHeight?: number;
+    chapterIndex?: number;
+    chapterTitle?: string;
+  }>) {
+    if (!Number.isInteger(item?.nativeIndex)) return null;
+    const entry: { index: number; width: number; height: number; chapterIndex?: number; chapterTitle?: string } = {
+      index: item.nativeIndex as number,
+      width: Math.max(0, Number(item.imageWidth) || 0),
+      height: Math.max(0, Number(item.imageHeight) || 0)
+    };
+    if (typeof item.chapterIndex === 'number' && Number.isInteger(item.chapterIndex)) {
+      entry.chapterIndex = item.chapterIndex;
+    }
+    if (item.chapterTitle) entry.chapterTitle = String(item.chapterTitle);
+    items.push(entry);
+  }
+  if (items.length === 0) return null;
+  const chapters = (book.chapters || []).filter(chapter => typeof chapter?.title === 'string');
+  return {
+    version: NATIVE_MANGA_MANIFEST_VERSION,
+    pageCount: items.length,
+    items,
+    ...(chapters.length ? { chapters } : {})
+  };
+}
+
+export function isNativeMangaManifestValid(manifest: unknown) {
+  const m = manifest as { version?: number; items?: Array<{ index?: number }> } | null | undefined;
+  return m?.version === NATIVE_MANGA_MANIFEST_VERSION
+    && Array.isArray(m.items)
+    && m.items.length > 0
+    && m.items.every((item) => Number.isInteger(item?.index) && (item.index as number) >= 0);
+}
+
+async function readNativeTexts(archiveId: string, paths: string[], entryIndexByPath: Map<string, number>) {
+  const textByPath = new Map<string, string>();
+  const validPaths = paths.filter((path) => entryIndexByPath.has(path));
+
+  const readBatch = async (batch: string[]) => {
+    if (batch.length === 0) return;
+    const entries = await readNativeTextBatch(archiveId, batch);
+    for (const entry of entries) {
+      if (entry?.path) textByPath.set(entry.path, stripUtf8Bom(entry.text));
+    }
+    const missing = batch.filter((path) => !textByPath.has(path));
+    // Kotlin 单次最多返回 32MB 文本；被总量截断时递归拆批补读，
+    // 单个条目仍读不到才视为缺失，避免长篇小说后半段静默消失。
+    if (missing.length === 0 || batch.length === 1) return;
+    const middle = Math.ceil(missing.length / 2);
+    await readBatch(missing.slice(0, middle));
+    await readBatch(missing.slice(middle));
+  };
+
+  for (let start = 0; start < validPaths.length; start += NATIVE_TEXT_BATCH_SIZE) {
+    await readBatch(validPaths.slice(start, start + NATIVE_TEXT_BATCH_SIZE));
+  }
+  return paths.map((path: string) => textByPath.has(path) ? (textByPath.get(path) ?? null) : null);
+}
+
+export async function createJsZipEpubArchive(file: Blob): Promise<EpubArchive> {
+  const zip = new JSZip();
+  const zipContent = await zip.loadAsync(file);
+  const lowerPathMap = new Map<string, string>();
+  zipContent.forEach((relPath, entry) => {
+    if (!entry.dir) {
+      const key = relPath.toLowerCase();
+      if (!lowerPathMap.has(key)) lowerPathMap.set(key, relPath);
+    }
+  });
+  const resolveSingle = (candidate: string) => {
+    if (!candidate) return null;
+    if (zipContent.file(candidate)) return candidate;
+    return lowerPathMap.get(candidate.toLowerCase()) || null;
+  };
+
+  return {
+    kind: 'jszip',
+    zipContent,
+    hasPath(path: string) {
+      return !!resolveSingle(path);
+    },
+    resolvePath(candidates: string[]) {
+      for (const candidate of candidates) {
+        const hit = resolveSingle(candidate);
+        if (hit) return hit;
+      }
+      return null;
+    },
+    async readTexts(paths: string[]) {
+      const texts: (string | null)[] = [];
+      for (const path of paths) {
+        const entry = zipContent.file(path);
+        if (!entry) {
+          texts.push(null);
+          continue;
+        }
+        try {
+          texts.push(stripUtf8Bom(await entry.async('text')));
+        } catch (err) {
+          texts.push(null);
+        }
+      }
+      return texts;
+    },
+    async readBlobByPath(path: string) {
+      const entry = zipContent.file(path);
+      return entry ? entry.async('blob') : null;
+    },
+    makePageItem(path: string, url: string | null) {
+      return {
+        zipEntry: zipContent.file(path),
+        url
+      };
+    },
+    bookFields() {
+      return { zipContent };
+    }
+  };
+}
+
+interface EpubParseOptions {
+  id?: string;
+  name?: string;
+  archiveSize?: number;
+  fallbackTitle?: string;
+  metadataOnly?: boolean;
+  nativePath?: string;
+  loadFallbackFile?: () => unknown | Promise<unknown>;
+  markZipPaths?: boolean;
+  [key: string]: unknown;
+}
+
+export async function createNativeEpubArchive(nativePath: string, options: EpubParseOptions = {}): Promise<EpubArchive> {
+  const archiveId = options.id;
+  if (!archiveId) throw new Error('原生 EPUB 缺少书籍 ID');
+
+  const opened = await openNativeDocument(archiveId, nativePath);
+  const entries = Array.isArray(opened?.entries) ? (opened.entries as NativeZipEntry[]) : [];
+  if (entries.length === 0) throw new Error('原生 EPUB 没有可读取的条目');
+
+  const entryIndexByPath = new Map<string, number>();
+  const entryByPath = new Map<string, NativeZipEntry>();
+  const lowerPathMap = new Map<string, string>();
+  for (const entry of entries) {
+    const path = entry?.path || entry?.name;
+    if (!path) continue;
+    entryByPath.set(path, entry);
+    if (Number.isInteger(entry.index) && typeof entry.index === 'number') {
+      entryIndexByPath.set(path, entry.index);
+      const lower = path.toLowerCase();
+      if (!lowerPathMap.has(lower)) lowerPathMap.set(lower, path);
+    }
+  }
+
+  const resolveSingle = (path: string) => {
+    if (!path) return null;
+    if (entryIndexByPath.has(path)) return path;
+    return lowerPathMap.get(path.toLowerCase()) || null;
+  };
+  const hasPath = (path: string) => !!resolveSingle(path);
+
+  return {
+    kind: 'native',
+    archiveId,
+    nativeArchivePath: nativePath,
+    entryIndexByPath,
+    hasPath,
+    resolvePath(candidates: string[]) {
+      for (const candidate of candidates) {
+        const hit = resolveSingle(candidate);
+        if (hit) return hit;
+      }
+      return null;
+    },
+    async readTexts(paths: string[]) {
+      return readNativeTexts(archiveId, paths, entryIndexByPath);
+    },
+    async readBlobByPath(path: string) {
+      const index = entryIndexByPath.get(path);
+      if (!Number.isInteger(index) || typeof index !== 'number') return null;
+      const page = await readNativePageBlob(archiveId, index);
+      return page.blob;
+    },
+    makePageItem(path: string, url: string | null) {
+      const index = entryIndexByPath.get(path);
+      const entry = entryByPath.get(path);
+      if (!Number.isInteger(index) || typeof index !== 'number') throw new Error('原生 EPUB 图片索引缺失');
+      const item: {
+        nativeArchiveId: string;
+        nativeArchivePath: string;
+        nativeArchiveMode: string;
+        nativeIndex: number;
+        url: string | null;
+        imageWidth?: number;
+        imageHeight?: number;
+      } = {
+        nativeArchiveId: archiveId,
+        nativeArchivePath: nativePath,
+        nativeArchiveMode: 'document',
+        nativeIndex: index,
+        url
+      };
+      if (entry && (entry.width as number) > 0 && (entry.height as number) > 0) {
+        item.imageWidth = entry.width;
+        item.imageHeight = entry.height;
+      }
+      return item;
+    },
+    bookFields() {
+      return {
+        nativeArchiveId: archiveId,
+        nativeArchivePath: nativePath,
+        nativeArchiveMode: 'document',
+        nativeEntryIndexByPath: entryIndexByPath
+      };
+    }
+  };
+}
+
+async function readEpubCover(archive: EpubArchive, path: string | null): Promise<EpubCoverFields> {
+  if (!path) return { cover: null, coverBlob: null, coverNative: null };
+  const coverBlob = await archive.readBlobByPath(path);
+  if (!coverBlob) throw new Error('无法读取 EPUB 封面图');
+  return {
+    cover: URL.createObjectURL(coverBlob),
+    coverBlob,
+    coverNative: archive.kind === 'native' && archive.nativeArchivePath && path
+      ? { archivePath: archive.nativeArchivePath, entryPath: path }
+      : null
+  };
+}
+
+function elementsByLocalName(root: Document | Element | null | undefined, localName: string): Element[] {
+  if (!root) return [];
+  const target = localName.toLowerCase();
+  if (typeof root.getElementsByTagNameNS === 'function') {
+    const found = Array.from(root.getElementsByTagNameNS('*', localName));
+    if (found.length) return found;
+  }
+  return Array.from(root.getElementsByTagName('*')).filter(el => (el.localName || el.tagName).toLowerCase() === target);
+}
+
+// HTML5 的 text/html 解析器不会闭合非空元素的 XHTML 自闭合写法（如 <a id="p-001"/>、
+// <div class="spacer"/>、<span/>），日轻 EPUB3 / KEPUB 中大量存在此类标签，直接解析会导致后续正文被吞进该标签内。
+const NON_VOID_SELF_CLOSING_RE = /<(a|abbr|address|article|aside|b|blockquote|cite|code|dd|del|details|dfn|div|dl|dt|em|figcaption|figure|font|footer|h[1-6]|header|i|ins|kbd|li|main|mark|nav|ol|p|pre|q|rb|rp|rt|rtc|ruby|s|samp|section|small|span|strike|strong|sub|summary|sup|table|tbody|td|tfoot|th|thead|time|tr|tt|u|ul|var)\b((?:[^<>"']|"[^"]*"|'[^']*')*?)\/\s*>/gi;
+
+function stripUtf8Bom(text: string): string {
+  return text.replace(/^\uFEFF/, '');
+}
+
+function expandNonVoidSelfClosingTags(rawHtml: string) {
+  return stripUtf8Bom(rawHtml).replace(NON_VOID_SELF_CLOSING_RE, '<$1$2></$1>');
+}
+
+function parseEpubPackage(parser: DOMParser, xml: string, label: string): Document {
+  const normalized = xml.replace(/^[\uFEFF\s]+/, '');
+  const doc = parser.parseFromString(normalized, 'text/xml');
+  if (doc.querySelector('parsererror')) throw new Error(`${label}格式无效`);
+  return doc;
+}
+
+async function readEpubPackage(archive: EpubArchive, fallbackTitle: string): Promise<EpubPackage> {
+  const parser = new DOMParser();
+
+  const [containerXml] = await archive.readTexts(['META-INF/container.xml']);
+  if (!containerXml) throw new Error('缺少 META-INF/container.xml');
+
+  const containerDoc = parseEpubPackage(parser, containerXml, 'EPUB container');
+  const rootfileEl = elementsByLocalName(containerDoc, 'rootfile')[0];
+  const declaredOpfPath = rootfileEl?.getAttribute('full-path') || 'content.opf';
+  const opfCandidates = [declaredOpfPath];
+  try {
+    const decodedOpfPath = decodeURIComponent(declaredOpfPath);
+    if (decodedOpfPath !== declaredOpfPath) opfCandidates.push(decodedOpfPath);
+  } catch (err) {}
+  const opfPath = archive.resolvePath(opfCandidates);
+  if (!opfPath) throw new Error('未找到 OPF 配置文件');
+
+  const [opfText] = await archive.readTexts([opfPath]);
+  if (!opfText) throw new Error('无法读取 OPF 配置文件');
+  const opfDoc = parseEpubPackage(parser, opfText, 'EPUB OPF');
+  const opfDir = opfPath.includes('/') ? opfPath.substring(0, opfPath.lastIndexOf('/') + 1) : '';
+
+  const titleEl = opfDoc.getElementsByTagNameNS(
+    'http://purl.org/dc/elements/1.1/',
+    'title'
+  )[0]
+    || opfDoc.getElementsByTagName('dc:title')[0]
+    || elementsByLocalName(opfDoc, 'title')[0];
+  const parsedTitle = titleEl?.textContent?.trim();
+  const metadata = elementsByLocalName(opfDoc, 'metadata')[0];
+  const creators = [...new Set(elementsByLocalName(metadata, 'creator')
+    .map(node => node.textContent?.trim())
+    .filter(Boolean))].join('、');
+  const bookAuthor = Array.from(creators).slice(0, 500).join('') || undefined;
+
+  const manifest: EpubPackage['manifest'] = {};
+  const manifestEl = elementsByLocalName(opfDoc, 'manifest')[0] || opfDoc;
+  elementsByLocalName(manifestEl, 'item').forEach((item) => {
+    const itemId = item.getAttribute('id');
+    if (!itemId) return;
+    manifest[itemId] = {
+      id: itemId,
+      href: item.getAttribute('href'),
+      mediaType: item.getAttribute('media-type') || '',
+      properties: item.getAttribute('properties') || ''
+    };
+  });
+
+  const spine: Array<{ id: string | null; href: string | null; path: string }> = [];
+  const spineEl = elementsByLocalName(opfDoc, 'spine')[0] || opfDoc;
+  elementsByLocalName(spineEl, 'itemref').forEach((ref) => {
+    const itemId = ref.getAttribute('idref');
+    const item = itemId ? manifest[itemId] : undefined;
+    if (!item?.href) return;
+    const rawHref = item.href.split('#')[0];
+    const cleanHref = safeDecodePath(rawHref);
+    const resolvedPath = resolveRelativePath(opfPath, cleanHref);
+    const rawResolvedPath = resolveRelativePath(opfPath, rawHref);
+    const path = archive.resolvePath([resolvedPath, rawResolvedPath, opfDir + cleanHref, item.href, rawHref]);
+    if (path) spine.push({ id: itemId, href: item.href, path });
+  });
+
+  return {
+    parser,
+    opfDoc,
+    opfPath,
+    opfDir,
+    manifest,
+    spine,
+    bookTitle: parsedTitle || fallbackTitle,
+    bookAuthor
+  };
+}
+
+function manifestPath(archive: EpubArchive, opfPath: string, item: { href?: string | null } | null | undefined) {
+  if (!item?.href) return null;
+  const rawHref = (item.href as string).split('#')[0];
+  const cleanHref = safeDecodePath(rawHref);
+  return archive.resolvePath([
+    resolveRelativePath(opfPath, cleanHref),
+    resolveRelativePath(opfPath, rawHref),
+    item.href,
+    rawHref
+  ]);
+}
+
+function isImageItem(item: { mediaType?: string } | null | undefined, path = '') {
+  return /^image\//i.test(item?.mediaType || '')
+    || /\.(jpe?g|jfif|png|webp|gif|avif|bmp|svg)$/i.test(path);
+}
+
+function extractPageImages(archive: EpubArchive, parser: DOMParser, rawHtml: string, pagePath: string, options: EpubParseOptions = {}) {
+  const htmlDoc = parser.parseFromString(expandNonVoidSelfClosingTags(rawHtml), 'text/html');
+  const imgs = htmlDoc.querySelectorAll('img, image');
+  const imagePaths: string[] = [];
+  const seenInCurrentPage = new Set<string>();
+
+  for (const img of imgs) {
+    // 清除 EPUB 原文里伪造的内部属性，只信任由解析器解析出的压缩包路径。
+    if (options.markZipPaths) img.removeAttribute('data-zip-path');
+    const srcAttr = img.getAttribute('src') || img.getAttribute('xlink:href') || img.getAttribute('href');
+    if (!srcAttr || srcAttr.startsWith('http') || srcAttr.startsWith('data:')) continue;
+
+    const rawSrc = srcAttr.split('#')[0];
+    const cleanSrc = safeDecodePath(rawSrc);
+    const resolved = resolveRelativePath(pagePath, cleanSrc);
+    const rawResolved = resolveRelativePath(pagePath, rawSrc);
+    const imagePath = archive.resolvePath([resolved, rawResolved, cleanSrc, rawSrc]);
+    if (!imagePath) continue;
+
+    if (options.markZipPaths) img.setAttribute('data-zip-path', imagePath);
+    if (!seenInCurrentPage.has(imagePath)) {
+      seenInCurrentPage.add(imagePath);
+      imagePaths.push(imagePath);
+    }
+  }
+
+  return {
+    htmlDoc,
+    plainText: (htmlDoc.body?.textContent || '').trim(),
+    imagePaths
+  };
+}
+
+function selectSampleIndices(length: number, limit: number) {
+  if (length <= 0) return [];
+  if (length <= limit) return Array.from({ length }, (_, index) => index);
+
+  const indices = new Set([0, Math.floor((length - 1) / 2), length - 1]);
+  for (let index = 0; index < limit; index++) {
+    indices.add(Math.round(index * (length - 1) / (limit - 1)));
+  }
+  return [...indices].sort((a, b) => a - b);
+}
+
+async function readOpfCoverPath(archive: EpubArchive, pkg: EpubPackage) {
+  const candidates: Array<{ path?: string; mediaType?: string; href?: string | null; id?: string | null; properties?: string }> = [];
+  const entries = Object.values(pkg.manifest) as Array<{ properties?: string } & Record<string, unknown>>;
+  const coverImage = entries.find(item => (
+    /(?:^|\s)cover-image(?:\s|$)/i.test(item.properties || '')
+    && isImageItem(item as { mediaType?: string })
+  ));
+  if (coverImage) candidates.push(coverImage);
+
+  const coverMeta = elementsByLocalName(pkg.opfDoc, 'meta')
+    .find(meta => (meta.getAttribute('name') || '').toLowerCase() === 'cover');
+  const metaId = coverMeta?.getAttribute('content');
+  if (metaId && pkg.manifest[metaId]) candidates.push(pkg.manifest[metaId]);
+
+  const guideCover = elementsByLocalName(pkg.opfDoc, 'reference')
+    .find(ref => (ref.getAttribute('type') || '').toLowerCase() === 'cover');
+  const guideHref = guideCover?.getAttribute('href');
+  if (guideHref) {
+    const rawHref = guideHref.split('#')[0];
+    const cleanHref = safeDecodePath(rawHref);
+    const fullPath = resolveRelativePath(pkg.opfPath, cleanHref);
+    const path = archive.resolvePath([fullPath, rawHref, cleanHref]);
+    if (path) candidates.push({ path, mediaType: '' });
+  }
+
+  for (const candidate of candidates) {
+    const path = candidate.path || manifestPath(archive, pkg.opfPath, candidate);
+    if (!path) continue;
+    if (isImageItem(candidate, path)) return path;
+
+    const [html] = await archive.readTexts([path]);
+    if (!html) continue;
+    const { imagePaths } = extractPageImages(archive, pkg.parser, html, path);
+    if (imagePaths.length > 0) return imagePaths[0];
+  }
+  return null;
+}
+
+function metadataSampleNeedsFullParse({
+  spineCount,
+  sampledCount,
+  missingCount,
+  chapterCount,
+  textChapterCount,
+  imageHeavyChapterCount,
+  imageCount,
+  totalTextLength,
+  maxChapterTextLength
+}: { spineCount: number; sampledCount: number; missingCount: number; chapterCount: number; textChapterCount: number; imageHeavyChapterCount: number; imageCount: number; totalTextLength: number; maxChapterTextLength: number }) {
+  if (chapterCount === 0 || missingCount > 0) return true;
+  if (sampledCount < Math.min(METADATA_MIN_SAMPLE, spineCount)) return true;
+
+  const textRatio = textChapterCount / chapterCount;
+  const imageRatio = imageHeavyChapterCount / chapterCount;
+  const isManga = shouldReadEpubAsManga({
+    chapterCount,
+    textChapterCount,
+    imageHeavyChapterCount,
+    imageCount,
+    totalTextLength,
+    maxChapterTextLength
+  });
+
+  // 采样比例贴近判型阈值时，宁可多解析一次，也不要让轻小说只剩彩插。
+  if (textRatio >= 0.08 && textRatio <= 0.22 && imageRatio >= 0.30 && imageRatio <= 0.60) {
+    return true;
+  }
+  if (isManga && textRatio >= 0.06 && imageRatio <= 0.55) return true;
+  if (!isManga && textRatio <= 0.22 && totalTextLength < 2000 && maxChapterTextLength < 600) return true;
+  return false;
+}
+
+async function parseEpubMetadata(archive: EpubArchive, pkg: EpubPackage, id: string) {
+  const sampleIndices = selectSampleIndices(pkg.spine.length, METADATA_SAMPLE_LIMIT);
+  const coverIndices = Array.from(
+    { length: Math.min(METADATA_COVER_SCAN_PAGES, pkg.spine.length) },
+    (_, index) => index
+  );
+  const readIndices = [...new Set([...coverIndices, ...sampleIndices])].sort((a, b) => a - b);
+  const rawHtmls = await archive.readTexts(readIndices.map(index => pkg.spine[index].path));
+  const rawByIndex = new Map(readIndices.map((index, position) => [index, rawHtmls[position]]));
+
+  let sampledCount = 0;
+  let missingCount = 0;
+  let chapterCount = 0;
+  let textChapterCount = 0;
+  let imageHeavyChapterCount = 0;
+  let sampledImageTotal = 0;
+  let totalTextLength = 0;
+  let maxChapterTextLength = 0;
+  const sampledImagePaths = new Set<string>();
+
+  for (const index of sampleIndices) {
+    const rawHtml = rawByIndex.get(index);
+    if (rawHtml === null || rawHtml === undefined) {
+      missingCount++;
+      continue;
+    }
+    sampledCount++;
+    const page = extractPageImages(archive, pkg.parser, rawHtml, pkg.spine[index].path);
+    const bodyHtml = page.htmlDoc.body ? page.htmlDoc.body.innerHTML : rawHtml;
+    if (bodyHtml.trim().length === 0) continue;
+    chapterCount++;
+    totalTextLength += page.plainText.length;
+    if (page.plainText.length > maxChapterTextLength) maxChapterTextLength = page.plainText.length;
+    if (page.plainText.length >= TEXT_CHAPTER_MIN_LENGTH) textChapterCount++;
+    if (page.imagePaths.length > 0 && page.plainText.length < TEXT_CHAPTER_MIN_LENGTH) {
+      imageHeavyChapterCount++;
+      sampledImageTotal += page.imagePaths.length;
+      page.imagePaths.forEach(path => sampledImagePaths.add(path));
+    }
+  }
+
+  if (metadataSampleNeedsFullParse({
+    spineCount: pkg.spine.length,
+    sampledCount,
+    missingCount,
+    chapterCount,
+    textChapterCount,
+    imageHeavyChapterCount,
+    imageCount: sampledImagePaths.size,
+    totalTextLength,
+    maxChapterTextLength
+  })) {
+    return {
+      id,
+      title: pkg.bookTitle,
+      author: pkg.bookAuthor,
+      metadataOnly: true,
+      needsFullParse: true
+    };
+  }
+
+  const isManga = shouldReadEpubAsManga({
+    chapterCount,
+    textChapterCount,
+    imageHeavyChapterCount,
+    imageCount: sampledImagePaths.size,
+    totalTextLength,
+    maxChapterTextLength
+  });
+  const manifestImageCount = Object.values(pkg.manifest).filter(item => isImageItem(item)).length;
+  const sampledImageRatio = imageHeavyChapterCount > 0
+    ? sampledImageTotal / imageHeavyChapterCount
+    : 0;
+  const estimatedMangaPages = Math.round(sampledImageRatio * pkg.spine.length);
+
+  let coverPath = await readOpfCoverPath(archive, pkg);
+  let fallbackCoverPath: string | null = null;
+  for (const index of coverIndices) {
+    const rawHtml = rawByIndex.get(index);
+    if (!rawHtml) continue;
+    const page = extractPageImages(archive, pkg.parser, rawHtml, pkg.spine[index].path);
+    if (page.imagePaths.length > 0) {
+      fallbackCoverPath = page.imagePaths[0];
+      break;
+    }
+  }
+  if (!coverPath) coverPath = fallbackCoverPath;
+
+  let coverFields: EpubCoverFields = { cover: null, coverBlob: null, coverNative: null };
+  if (coverPath) {
+    try {
+      coverFields = await readEpubCover(archive, coverPath);
+    } catch (err) {
+      console.warn('[HOMURA] OPF 封面读取失败，尝试首个页面图片', err);
+      if (fallbackCoverPath && fallbackCoverPath !== coverPath) {
+        try {
+          coverFields = await readEpubCover(archive, fallbackCoverPath);
+        } catch (fallbackError) {
+          console.warn('[HOMURA] EPUB 封面读取失败', fallbackError);
+        }
+      }
+    }
+  }
+
+  return {
+    id,
+    type: isManga ? 'manga' : 'epub',
+    format: 'epub',
+    title: pkg.bookTitle,
+    author: pkg.bookAuthor,
+    ...coverFields,
+    chapters: null,
+    pageItems: null,
+    pageCount: isManga
+      ? Math.max(1, manifestImageCount, estimatedMangaPages)
+      : Math.max(1, pkg.spine.length),
+    metadataOnly: true,
+    ...archive.bookFields()
+  };
+}
+
+async function parseEpubFull(archive: EpubArchive, pkg: EpubPackage, id: string) {
+  const { parser } = pkg;
+  const spine = [...pkg.spine];
+  const includedPaths = new Set(spine.map(item => item.path));
+  const linkedDocuments = new Set(Object.values(pkg.manifest)
+    .filter(item => /(?:xhtml|html)/i.test(item.mediaType || ''))
+    .map(item => manifestPath(archive, pkg.opfPath, item))
+    .filter((path): path is string => !!path));
+  const rawHtmls = await archive.readTexts(spine.map((item) => item.path));
+  const lazyMangaPaths: string[] = [];
+  const seenGlobalPaths = new Set<string>();
+  const referencedCssPaths = new Set<string>();
+  const chapters: Array<{
+    title: string;
+    htmlContent: string;
+    shadowHtml: string;
+    sourcePath: string;
+    stylePaths?: string[];
+    inlineStyles?: string[];
+  }> = [];
+  let imageHeavyCount = 0;
+  let textChapterCount = 0;
+  let totalTextLength = 0;
+  let maxChapterTextLength = 0;
+
+  let sliceStarted = performance.now();
+  for (let index = 0; index < spine.length; index++) {
+    // 原生批量读取返回后，按时间预算分批解析 DOM，给开书进度和输入留出帧。
+    if (performance.now() - sliceStarted >= 6) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      sliceStarted = performance.now();
+    }
+    const item = spine[index];
+    const rawHtml = rawHtmls[index];
+    if (!rawHtml) continue;
+
+    const { htmlDoc, plainText, imagePaths: foundPathsInPage } = extractPageImages(
+      archive,
+      parser,
+      rawHtml,
+      item.path,
+      { markZipPaths: true }
+    );
+    // 一些 EPUB 将脚注放在 spine 之外；只补读正文实际引用的清单文档。
+    const references: string[] = [];
+    htmlDoc.body?.querySelectorAll('a[href]').forEach(link => {
+      const href = link.getAttribute('href') || '';
+      if (!href || href.startsWith('#') || /^[a-z][a-z\d+.-]*:|^\/\//i.test(href)) return;
+      const path = archive.resolvePath([resolveRelativePath(item.path, safeDecodePath(href.split(/[?#]/)[0]))]);
+      if (!path || !linkedDocuments.has(path) || includedPaths.has(path)) return;
+      includedPaths.add(path);
+      references.push(path);
+    });
+    if (references.length) {
+      const texts = await archive.readTexts(references);
+      references.forEach((path, index) => {
+        spine.push({ id: null, href: path, path });
+        rawHtmls.push(texts[index]);
+      });
+    }
+    totalTextLength += plainText.length;
+    if (plainText.length > maxChapterTextLength) maxChapterTextLength = plainText.length;
+    if (plainText.length >= TEXT_CHAPTER_MIN_LENGTH) textChapterCount++;
+    if (foundPathsInPage.length > 0 && plainText.length < TEXT_CHAPTER_MIN_LENGTH) {
+      imageHeavyCount++;
+      foundPathsInPage.forEach(path => {
+        if (seenGlobalPaths.has(path)) return;
+        seenGlobalPaths.add(path);
+        lazyMangaPaths.push(path);
+      });
+    }
+
+    const chapterHeading = htmlDoc.body?.querySelector('h1, h2, h3')?.textContent?.trim()
+      || htmlDoc.querySelector('title')?.textContent?.trim()
+      || (item.href as string).split('/').pop()!.replace(/\.[^.]+$/, '');
+    htmlDoc.body?.querySelectorAll('a[name]').forEach(anchor => {
+      if (!anchor.id) anchor.id = anchor.getAttribute('name') || '';
+    });
+    if (htmlDoc.body?.id) {
+      const marker = htmlDoc.createElement('span');
+      marker.id = htmlDoc.body.id;
+      htmlDoc.body.prepend(marker);
+    }
+    // 收集章节引用的外部样式表与内联 <style>，供 Shadow DOM 还原原书排版。
+    const chapterStylePaths: string[] = [];
+    const seenChapterCss = new Set<string>();
+    htmlDoc.querySelectorAll('link[href]').forEach(link => {
+      const rel = (link.getAttribute('rel') || '').toLowerCase();
+      const type = (link.getAttribute('type') || '').toLowerCase();
+      if (!rel.split(/\s+/).includes('stylesheet') && type !== 'text/css') return;
+      const href = (link.getAttribute('href') || '').trim();
+      if (!href || /^[a-z][a-z\d+.-]*:|^\/\//i.test(href)) return;
+      const rawHref = href.split(/[?#]/)[0];
+      const cleanHref = safeDecodePath(rawHref);
+      const cssPath = archive.resolvePath([
+        resolveRelativePath(item.path, cleanHref),
+        resolveRelativePath(item.path, rawHref),
+        cleanHref,
+        rawHref
+      ]);
+      if (!cssPath || seenChapterCss.has(cssPath)) return;
+      seenChapterCss.add(cssPath);
+      chapterStylePaths.push(cssPath);
+      referencedCssPaths.add(cssPath);
+    });
+    const inlineStyles: string[] = [];
+    htmlDoc.querySelectorAll('style').forEach(styleEl => {
+      const cleaned = sanitizeEpubCss(styleEl.textContent || '');
+      if (cleaned) inlineStyles.push(cleaned);
+    });
+
+    const rawBodyHtml = htmlDoc.body ? htmlDoc.body.innerHTML : rawHtml;
+    const bodyHtml = sanitizeEpubHtml(rawBodyHtml);
+    if (bodyHtml.length > 0) {
+      const chapterEntry: {
+        title: string;
+        sourcePath: string;
+        htmlContent: string;
+        shadowHtml: string;
+        stylePaths?: string[];
+        inlineStyles?: string[];
+      } = {
+        title: chapterHeading,
+        sourcePath: item.path,
+        htmlContent: bodyHtml,
+        shadowHtml: sanitizeShadowEpubHtml(rawBodyHtml)
+      };
+      if (chapterStylePaths.length > 0) chapterEntry.stylePaths = chapterStylePaths;
+      if (inlineStyles.length > 0) chapterEntry.inlineStyles = inlineStyles;
+      chapters.push(chapterEntry);
+    }
+  }
+
+  const isMangaEpub = shouldReadEpubAsManga({
+    chapterCount: chapters.length,
+    textChapterCount,
+    imageHeavyChapterCount: imageHeavyCount,
+    imageCount: lazyMangaPaths.length,
+    totalTextLength,
+    maxChapterTextLength
+  });
+
+  if (isMangaEpub && lazyMangaPaths.length > 0) {
+    const { cover, coverBlob, coverNative } = await readEpubCover(archive, lazyMangaPaths[0]);
+    const pageItems = lazyMangaPaths.map((path, index) => (
+      archive.makePageItem(path, index === 0 ? cover : null)
+    ));
+
+    return {
+      id,
+      type: 'manga',
+      format: 'epub',
+      title: pkg.bookTitle,
+      author: pkg.bookAuthor,
+      cover,
+      coverBlob,
+      coverNative,
+      pageItems,
+      pageCount: pageItems.length,
+      ...archive.bookFields()
+    };
+  }
+
+  if (chapters.length === 0) throw new Error('未能提取出有效章节内容');
+
+  // 批量读取并清洗全书去重后的外部 CSS，避免按章重复解析与存储。
+  const epubStyleSheets: Record<string, string> = Object.create(null);
+  if (referencedCssPaths.size > 0) {
+    const cssPaths = Array.from(referencedCssPaths);
+    const rawCssTexts = await archive.readTexts(cssPaths);
+    cssPaths.forEach((cssPath, index) => {
+      const cleaned = sanitizeEpubCss(rawCssTexts[index] || '');
+      if (cleaned) epubStyleSheets[cssPath] = cleaned;
+    });
+    for (const chapter of chapters) {
+      if (!chapter.stylePaths) continue;
+      const validPaths = chapter.stylePaths.filter(path => Boolean(epubStyleSheets[path]));
+      if (validPaths.length > 0) chapter.stylePaths = validPaths;
+      else delete chapter.stylePaths;
+    }
+  }
+
+  const opfCoverPath = await readOpfCoverPath(archive, pkg);
+  const coverPath = opfCoverPath || lazyMangaPaths[0] || null;
+  let coverFields: EpubCoverFields = { cover: null, coverBlob: null, coverNative: null };
+  if (coverPath) {
+    try {
+      coverFields = await readEpubCover(archive, coverPath);
+    } catch (err) {
+      console.warn('[HOMURA] EPUB 封面读取失败，回退无封面', err);
+      if (lazyMangaPaths[0] && lazyMangaPaths[0] !== coverPath) {
+        coverFields = await readEpubCover(archive, lazyMangaPaths[0]).catch(() => coverFields);
+      }
+    }
+  }
+  return {
+    id,
+    type: 'epub',
+    format: 'epub',
+    epubFixedLayout: [...elementsByLocalName(pkg.opfDoc, 'meta'), ...elementsByLocalName(pkg.opfDoc, 'itemref')].some(node =>
+      (node.getAttribute('property') === 'rendition:layout' && node.textContent?.trim() === 'pre-paginated')
+        || (node.getAttribute('properties') || '').split(/\s+/).includes('rendition:layout-pre-paginated')),
+    title: pkg.bookTitle,
+    author: pkg.bookAuthor,
+    ...coverFields,
+    chapters,
+    epubStyleSheets,
+    pageCount: chapters.length,
+    ...archive.bookFields()
+  };
+}
+
+export async function parseEpubArchive(archive: EpubArchive, options: EpubParseOptions = {}) {
+  const id = options.id;
+  if (!id) throw new Error('EPUB 解析缺少书籍 ID');
+  const fallbackTitle = options.fallbackTitle || '未命名 EPUB';
+  const pkg = await readEpubPackage(archive, fallbackTitle);
+  if (options.metadataOnly) return parseEpubMetadata(archive, pkg, id);
+  return parseEpubFull(archive, pkg, id);
+}
+
+export async function parseEpubNativeArchive(nativePath: string, options: EpubParseOptions = {}) {
+  const id = options.id || makeEpubId();
+  const fallbackTitle = epubTitleFromFileName(options.name || 'book.epub');
+  try {
+    const archive = await createNativeEpubArchive(nativePath, { id });
+    const book = await parseEpubArchive(archive, {
+      id,
+      fallbackTitle,
+      metadataOnly: options.metadataOnly
+    });
+    if ((book as { needsFullParse?: boolean } | null)?.needsFullParse) {
+      await closeNativeArchive(id).catch(() => {});
+    }
+    return book;
+  } catch (err) {
+    await closeNativeArchive(id).catch(() => {});
+    await clearNativeArchiveBookCache(id).catch(() => {});
+    throw err;
+  }
+}
+
+// 原生环境优先从 AppData 里的原文件随机读取；允许恢复的失败再回落到 JSZip。
+export async function parseEpubFile(file: Blob & { name?: string }, options: EpubParseOptions = {}) {
+  const id = options.id || makeEpubId();
+  const fallbackTitle = epubTitleFromFileName(options.name || file?.name);
+  const archiveSize = Math.max(file?.size || 0, options.archiveSize || 0);
+
+  if (options.nativePath) {
+    try {
+      return await parseEpubNativeArchive(options.nativePath, {
+        id,
+        name: options.name || file?.name,
+        metadataOnly: options.metadataOnly
+      });
+    } catch (err) {
+      if (archiveSize > NATIVE_ONLY_ARCHIVE_BYTES || !shouldFallbackNativeArchive(err)) throw err;
+      console.warn('[HOMURA] 原生 EPUB 解析失败，回退 JSZip', err);
+    }
+  }
+
+  if (archiveSize > NATIVE_ONLY_ARCHIVE_BYTES) {
+    throw new Error('超过 4 GiB 的 EPUB 需要原生读取');
+  }
+
+  const fallbackFile = (typeof options.loadFallbackFile === 'function'
+    ? await options.loadFallbackFile()
+    : file) as Blob;
+
+  // 非原生环境下大体积 EPUB 优先走 Blob.slice 分块中央目录读取，避免 JSZip 整包读入内存导致 OOM。
+  if (fallbackFile
+    && typeof fallbackFile.size === 'number'
+    && fallbackFile.size > 64 * 1024 * 1024
+    && typeof fallbackFile.slice === 'function') {
+    try {
+      const size = fallbackFile.size;
+      const zip = await openRemoteZip({
+        size,
+        async read(start: number, end: number) {
+          const safeStart = Math.max(0, start);
+          const safeEnd = Math.min(size, end);
+          if (safeStart >= safeEnd) return new Uint8Array(0);
+          return new Uint8Array(await fallbackFile.slice(safeStart, safeEnd).arrayBuffer());
+        }
+      });
+      const lowerMap = new Map<string, string>();
+      for (const entry of zip.entries) {
+        if (!entry.dir) {
+          const lower = entry.name.toLowerCase();
+          if (!lowerMap.has(lower)) lowerMap.set(lower, entry.name);
+        }
+      }
+      const resolveSingle = (path: string) => (zip.file(path) ? path : lowerMap.get(path.toLowerCase()) || null);
+      const rangeArchive: EpubArchive = {
+        kind: 'remote',
+        zipContent: zip,
+        hasPath: path => !!resolveSingle(path),
+        resolvePath: paths => {
+          for (const path of paths) {
+            const hit = resolveSingle(path);
+            if (hit) return hit;
+          }
+          return null;
+        },
+        async readTexts(paths) {
+          const texts: (string | null)[] = [];
+          for (const path of paths) {
+            const entry = zip.file(path);
+            const raw = entry ? await entry.async('text').catch(() => null) : null;
+            texts.push(raw === null ? null : stripUtf8Bom(raw));
+          }
+          return texts;
+        },
+        readBlobByPath: async path => await zip.file(path)?.async('blob') ?? null,
+        makePageItem: (path, url) => ({ zipEntry: zip.file(path), url }),
+        bookFields: () => ({ zipContent: zip })
+      };
+      return await parseEpubArchive(rangeArchive, {
+        id,
+        fallbackTitle,
+        metadataOnly: options.metadataOnly
+      });
+    } catch (err) {
+      if (fallbackFile.size > 256 * 1024 * 1024) throw err;
+      console.warn('[HOMURA] EPUB 分块读取失败，回退 JSZip', err);
+    }
+  }
+
+  const archive = await createJsZipEpubArchive(fallbackFile);
+  return parseEpubArchive(archive, {
+    id,
+    fallbackTitle,
+    metadataOnly: options.metadataOnly
+  });
+}

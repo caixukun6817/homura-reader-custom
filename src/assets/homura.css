@@ -1,0 +1,12 @@
+/* HOMURA 全局样式入口。拆分后的样式按原有层叠顺序导入。 */
+@import './styles/tokens.css';
+@import './styles/base.css';
+@import './styles/library.css';
+@import './styles/overlays.css';
+@import './styles/controls.css';
+@import './styles/canvas.css';
+@import './styles/legacy.css';
+@import './styles/theme-picker.css';
+@import './styles/content.css';
+@import './styles/mobile-sheets.css';
+@import './styles/ui-scale.css';

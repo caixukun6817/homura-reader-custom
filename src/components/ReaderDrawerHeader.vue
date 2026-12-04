@@ -1,0 +1,80 @@
+<template>
+  <div
+    v-if="isCompact"
+    data-sheet-drag-handle
+    class="mobile-sheet-drag-zone h-9 flex shrink-0 cursor-grab touch-none select-none items-center justify-center active:cursor-grabbing"
+    :class="{ 'is-prominent': prominent }"
+    @pointerdown="$emit('drag-start', $event)"
+    @pointermove="$emit('drag-move', $event)"
+    @pointerup="$emit('drag-end', $event)"
+    @pointercancel="$emit('drag-cancel', $event)"
+  >
+    <span class="h-1 w-8 rounded-full bg-[var(--md-outline-variant)]"></span>
+  </div>
+
+  <header class="md-drawer-header" :class="{ 'is-prominent': prominent, 'has-inline-tabs': inlineTabs }">
+    <div class="md-drawer-heading">
+      <h2 :id="titleId" class="md-drawer-title">{{ title }}</h2>
+      <p v-if="subtitle" class="md-drawer-subtitle" :title="subtitle">{{ subtitle }}</p>
+    </div>
+    <MdIconButton
+      type="button"
+      class="md-icon-button"
+      :title="t(backLabel || closeLabel)"
+      :aria-label="t(backLabel || closeLabel)"
+      :disabled="closeDisabled"
+      @click="backLabel ? $emit('back') : $emit('close')"
+    >
+      <MdIcon :name="backLabel ? 'arrow_back' : 'close'" />
+    </MdIconButton>
+    <slot name="status" />
+  </header>
+</template>
+
+<script setup lang="ts">
+import MdIcon from './MdIcon.vue';
+import MdIconButton from './MdIconButton.vue';
+import { useI18n } from '../composables/useI18n.ts';
+
+const { t } = useI18n();
+
+defineProps({
+  isCompact: { type: Boolean, default: false },
+  prominent: { type: Boolean, default: false },
+  inlineTabs: { type: Boolean, default: false },
+  title: { type: String, required: true },
+  subtitle: { type: String, default: '' },
+  titleId: { type: String, required: true },
+  closeLabel: { type: String, default: '关闭' },
+  backLabel: { type: String, default: '' },
+  closeDisabled: { type: Boolean, default: false }
+});
+
+defineEmits(['close', 'back', 'drag-start', 'drag-move', 'drag-end', 'drag-cancel']);
+</script>
+
+<style scoped>
+.mobile-sheet-drag-zone.is-prominent { height: 24px; }
+.md-drawer-header.is-prominent {
+  min-height: 92px;
+  gap: 12px;
+  padding: 22px 20px;
+}
+.is-prominent .md-drawer-title { font-size: 22px; }
+.is-prominent .md-icon-button {
+  --icon-button-background: var(--md-surface);
+  order: -1;
+  width: 48px;
+  height: 48px;
+  flex: none;
+}
+.md-drawer-header.has-inline-tabs { gap: 8px; padding-inline: 16px; }
+.has-inline-tabs .md-drawer-title { font-size: 20px; white-space: nowrap; }
+.has-inline-tabs .md-icon-button { width: 44px; height: 44px; }
+@media (max-width: 899px) {
+  .md-drawer-header.is-prominent {
+    min-height: 76px;
+    padding-block: 12px 16px;
+  }
+}
+</style>

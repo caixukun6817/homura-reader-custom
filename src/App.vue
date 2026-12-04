@@ -1,0 +1,911 @@
+<template>
+  <div v-if="isMacOSTauri" class="window-titlebar-drag-region" data-tauri-drag-region aria-hidden="true"></div>
+
+  <!-- 手机底栏挂在阅读器预见式返回的 transform 容器外，避免长书架把 fixed 底栏带出视口 -->
+  <div id="homura-mobile-nav-root"
+    :inert="readerOpening || !!reader.currentBook || settingsDetailOpen || bookDetailOpen"></div>
+
+  <div
+    class="library-back-layer flex min-h-0"
+    :class="{
+      'is-under-reader': !!reader.currentBook && !readerOpening,
+      'has-contained-shelf-scroll': containedShelfScroll,
+      'has-contained-settings-scroll': containedSettingsScroll,
+      'flex-1': !containedShelfScroll && !containedSettingsScroll
+    }"
+    :inert="readerOpening || !!reader.currentBook"
+    @wheel="onLibraryWheel"
+  >
+    <SideNav :active="activeNav" @nav="onRailNav" />
+
+    <div
+      ref="libraryColumnRef"
+      class="library-main-column relative isolate flex-1 min-w-0 flex flex-col"
+      :class="{ 'is-settings': activeNav === 'settings' }"
+      :inert="bookDetailOpen"
+      data-app-scroll
+      @keydown.esc="onShelfEscape"
+    >
+      <template v-if="activeNav === 'settings'">
+        <SettingsView ref="settingsViewRef" @detail-change="settingsDetailOpen = $event">
+          <template #status>
+            <ImportStatusBar v-if="isCompact && !isAndroid" @retry="retryFailedImport" />
+          </template>
+        </SettingsView>
+      </template>
+      <template v-else>
+        <LibraryHeader
+          ref="libraryHeaderRef"
+          :title="headerTitle"
+          :scroll-root="activeNav === 'shelf' ? libraryScrollRef : null"
+          :contained-scroll="isCompact || containedShelfScroll"
+          :import-open="importMenuOpen"
+          :renamable="!!activeCollection"
+          :selection-visible="!!bookShelfRef"
+          :selectable="bookShelfRef?.canSelect"
+          :selecting="bookShelfRef?.selecting"
+          @rename="renameActiveCollection"
+          @start-selection="bookShelfRef?.startSelection()"
+          v-model:query="query"
+          v-model:type="typeFilter"
+          v-model:sort="sortKey"
+          v-model:filter-open="shelfFilterOpen"
+        >
+          <template v-if="isCompact" #actions>
+            <LibraryImportActions
+              compact
+              v-model:open="importMenuOpen"
+            />
+          </template>
+        </LibraryHeader>
+
+        <div v-if="isCompact && !isAndroid" class="library-import-status relative z-[19] flex-none">
+          <ImportStatusBar @retry="retryFailedImport" />
+        </div>
+
+        <main
+          ref="libraryScrollRef"
+          class="library-scroll relative isolate flex-1 w-full flex flex-col min-[900px]:pb-40"
+          :class="{ 'md-bottom-nav-space': isCompact }"
+          :style="shelfSwipeEnabled ? { touchAction: 'pan-y' } : null"
+          :aria-busy="importProgress.isRunning"
+          data-app-scroll
+        >
+          <p v-if="shelf.error || (!reader.currentBook && reader.openError)" role="alert" class="mx-4 min-[900px]:mx-7 mt-3 text-[13px] text-[var(--md-error)]">{{ t(shelf.error || reader.openError) }}</p>
+          <div
+            v-if="!favoritesOnly && (shelf.library.length || shelfImportActive)"
+            class="shelf-type-switch"
+          >
+            <MdSegmentedControl
+              :model-value="typeFilter"
+              :options="shelfTypeOptions"
+              :aria-label="t('作品分类')"
+              @update:model-value="typeFilter = $event"
+            />
+          </div>
+          <BookShelf
+            v-if="favoritesOnly || shelf.library.length || shelf.collections.length || shelfImportActive"
+            ref="bookShelfRef"
+            :books="visibleBooks"
+            :favorites-only="favoritesOnly"
+            :sort-key="sortKey"
+            :query="query"
+            :has-filter="!!query.trim() || typeFilter !== 'all'"
+            :filter-key="typeFilter"
+            :home-request="shelfHomeRequest"
+            :importing="shelfImportActive"
+            :pending-import-count="shelfImportActive ? importProgress.pending : 0"
+            :selection-target="libraryHeaderRef?.selectionFieldRef"
+            @open="openBookWithTransition"
+            @detail="openBookDetail"
+            @manage-storage="manageBookStorage"
+            @browse="query = ''; typeFilter = 'all'"
+          />
+          <EmptyShelf v-else @pick-file="openFilePicker" @pick-folder="openFolderPicker" />
+        </main>
+        <ShelfBackdrop v-if="activeNav === 'shelf'" />
+      </template>
+    </div>
+  </div>
+
+  <BookDetailView
+    ref="bookDetailRef"
+    :column="libraryColumnRef"
+    :blocked="bookDetailBlocked"
+    :storage-blocked="importProgress.isRunning"
+    :manage-storage-action="manageBookStorage"
+    @detail-change="onBookDetailChange"
+    @read="openBookWithTransition"
+  />
+  <DesktopIsland
+    v-if="!isCompact"
+    :visible="desktopIslandVisible"
+    :inert="readerOpening || !!reader.currentBook"
+    :style="bookDetailOpen && pendingShelfDialog ? { zIndex: 48 } : null"
+    :active-nav="activeNav"
+    v-model:menu-open="importMenuOpen"
+    @back-to-import-menu="backToImportMenu"
+    @create-collection="createCollection"
+    @pick-files="pickFiles"
+    @pick-folder="openFolderPicker"
+    @retry-failed="retryFailedImport"
+  />
+
+  <input ref="fileInput" type="file" multiple :accept="fileAccept" class="hidden" @change="onFileChange" />
+  <input v-if="canPickFolder && !isAndroid" ref="folderInput" type="file" webkitdirectory directory multiple class="hidden" @change="onFileChange" />
+
+  <ImportProgressSheet v-if="isCompact" @retry="retryFailedImport" />
+  <DragOverlay :suppressed="readerOpening" />
+  <ReaderLoadingPage
+    ref="readerLoadingRef"
+    :visible="readerPhase === 'loading'"
+    :reveal="readerPhase === 'reveal'"
+    :rendering="readerPreparing"
+    :frame="readerOpeningFrame"
+    :phase="readerLoadingPhase"
+    :title="readerLoadingBook?.title || ''"
+    :cover="shelf.coverFor(readerLoadingBook) || ''"
+    :message="relinkError || readerLoadingError || t('无法加载这本书，请重试。')"
+    :can-relink="canUseNativeImport() && !readerLoadingBook?.remote && !relinking"
+    @retry="retryReaderOpen"
+    @relink="relinkReaderBook"
+    @cancel="cancelReaderOpen"
+    @revealed="finishReaderReveal"
+  />
+  <div v-if="reader.currentBook && !readerOpening" class="reader-back-scrim md-scrim" aria-hidden="true"></div>
+  <div ref="readerRevealMask" class="reader-reveal-mask" :class="{ 'is-opening': readerOpening }">
+    <ReaderModal :opening="readerOpening" :native-predictive-back-supported="nativePredictiveBackSupported" @first-frame="onReaderFirstFrame" @cancel-opening="cancelReaderOpen" />
+  </div>
+  <UpdateDialog
+    v-if="isCompact"
+    :open="updates.updateDialogOpen"
+    :status="updates.updateStatus"
+    :release="updates.latestRelease"
+    :current-version="updates.appVersion"
+    :package-info="updates.updatePackage"
+    :error="updates.updateError"
+    :download="updates.downloadState"
+    :download-error="updates.downloadError"
+    @close="updates.closeUpdateDialog"
+    @retry="updates.checkForUpdates"
+    @changelog="updates.openChangelog"
+    @download="updates.startUpdateDownload"
+    @cancel-download="updates.cancelCurrentDownload"
+    @install="updates.installDownloadedUpdate"
+  />
+  <ChangelogSheet
+    :open="updates.changelogOpen"
+    :status="updates.changelogStatus"
+    :releases="updates.releases"
+    :current-version="updates.appVersion"
+    :error="updates.changelogError"
+    @close="updates.closeChangelog"
+    @retry="updates.loadChangelog(true)"
+  />
+  <DuplicateImportSheet v-if="isCompact" />
+  <ShelfDialogSheet
+    v-if="isCompact"
+    v-model:menu-open="importMenuOpen"
+    @back-to-import-menu="backToImportMenu"
+    @create-collection="createCollection"
+    @pick-files="pickFiles"
+    @pick-folder="openFolderPicker"
+  />
+
+  <!-- Offscreen Measurer for Smart Novel Screen-Fit Pagination -->
+  <div ref="measurerRef" id="novelPaginationMeasurer" class="fixed -left-[9999px] top-0 pointer-events-none invisible z-[-1] epub-content md-reader-prose"></div>
+</template>
+
+<script setup>
+import { ref, shallowRef, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue';
+import { useThemeStore } from './stores/theme.ts';
+import { useShelfStore } from './stores/shelf.ts';
+import { useReaderStore } from './stores/reader.ts';
+import { useSettingsStore } from './stores/settings.ts';
+import { useUiStore } from './stores/ui.ts';
+import { useUpdateStore } from './stores/updates.ts';
+import { useImportProgressStore } from './stores/importProgress.ts';
+import { fileAccept, canPickFolder, hasFileSystemAccess, isAndroid, isMacOSTauri } from './services/platform.ts';
+import {
+  canUseNativeImport,
+  isNativeImportCancelled,
+  shouldFallbackNativeImport
+} from './services/nativeImport.ts';
+import { scrollAppToTop } from './services/utils.ts';
+import { useShelfBooks } from './composables/useShelfBooks.ts';
+import { installProgressFlushHooks } from './services/progress.ts';
+import { useSyncStore } from './stores/sync.ts';
+import { useImporter } from './composables/useImporter.ts';
+import { useDuplicateImport } from './composables/useDuplicateImport.ts';
+import { useShelfDialogs } from './composables/useShelfDialogs.ts';
+import { collectionNameError, availableCollectionName } from './services/collections.ts';
+import { useViewport } from './composables/useViewport.ts';
+import { useAndroidBackExit } from './composables/useAndroidBackExit.ts';
+import { readSettingsSection } from './services/settingsSectionHistory.ts';
+import { useScrollBounce } from './composables/useScrollBounce.ts';
+import { useShelfSwipe } from './composables/useShelfSwipe.ts';
+import SideNav from './components/SideNav.vue';
+import LibraryHeader from './components/LibraryHeader.vue';
+import MdSegmentedControl from './components/MdSegmentedControl.vue';
+import LibraryImportActions from './components/LibraryImportActions.vue';
+import ImportProgressSheet from './components/ImportProgressSheet.vue';
+import DesktopIsland from './components/DesktopIsland.vue';
+import ImportStatusBar from './components/ImportStatusBar.vue';
+import BookShelf from './components/BookShelf.vue';
+import BookDetailView from './components/BookDetailView.vue';
+import ShelfBackdrop from './components/ShelfBackdrop.vue';
+import EmptyShelf from './components/EmptyShelf.vue';
+import SettingsView from './components/SettingsView.vue';
+import DragOverlay from './components/DragOverlay.vue';
+import ReaderModal from './components/ReaderModal.vue';
+import ReaderLoadingPage from './components/ReaderLoadingPage.vue';
+import UpdateDialog from './components/UpdateDialog.vue';
+import ChangelogSheet from './components/ChangelogSheet.vue';
+import DuplicateImportSheet from './components/DuplicateImportSheet.vue';
+import ShelfDialogSheet from './components/ShelfDialogSheet.vue';
+import { useI18n } from './composables/useI18n.ts';
+import { keepSmartArchive, relinkBookSource } from './services/bookStorage.ts';
+import { scheduleSmartStorage } from './services/smartStorageRuntime.ts';
+import { waitForOpeningPaint } from './services/readerTransition.ts';
+import { forgetBookCovers, hasCustomBookCover, requestBookCover } from './services/bookCover.ts';
+
+const { t } = useI18n();
+
+const theme = useThemeStore();
+const shelf = useShelfStore();
+const reader = useReaderStore();
+const settings = useSettingsStore();
+const ui = useUiStore();
+const updates = useUpdateStore();
+const importProgress = useImportProgressStore();
+const importer = useImporter();
+const { pendingDuplicate, resolveImport } = useDuplicateImport();
+const { pendingShelfDialog, askShelfDialog, resolveShelfDialog } = useShelfDialogs();
+const { isCompact } = useViewport();
+
+const measurerRef = ref(null);
+const libraryColumnRef = shallowRef(null);
+const libraryScrollRef = shallowRef(null);
+const libraryHeaderRef = shallowRef(null);
+const bookShelfRef = shallowRef(null);
+const fileInput = ref(null);
+const folderInput = ref(null);
+const importMenuOpen = ref(false);
+const importMode = computed(() => settings.importInPlace ? 'reference' : 'copy');
+const shelfFilterOpen = ref(false);
+const activeNav = ref(readSettingsSection(window.history.state) ? 'settings' : 'shelf');
+const containedShelfScroll = computed(() => isMacOSTauri && !isCompact.value && activeNav.value !== 'settings');
+const containedSettingsScroll = computed(() => !isCompact.value && activeNav.value === 'settings');
+const settingsViewRef = shallowRef(null);
+
+async function syncNativeFullscreen() {
+  const nativeWindow = window.__TAURI__?.window?.getCurrentWindow?.();
+  if (nativeWindow) ui.fullscreen = await nativeWindow.isFullscreen();
+}
+
+if (isMacOSTauri) {
+  const onResize = () => { void syncNativeFullscreen().catch(() => {}); };
+  onMounted(() => {
+    onResize();
+    window.addEventListener('resize', onResize);
+  });
+  onBeforeUnmount(() => window.removeEventListener('resize', onResize));
+  watch(() => ui.fullscreen, fullscreen => {
+    document.documentElement.classList.toggle('native-fullscreen', fullscreen);
+  }, { immediate: true, flush: 'sync' });
+}
+
+watch(containedSettingsScroll, active => {
+  if (active && window.scrollY > 0) window.scrollTo(0, 0);
+}, { flush: 'sync' });
+
+// macOS 桌面书架及桌面设置把滚动收进内容区后，侧栏不再有可滚动祖先；
+// 指针停在侧栏或书架顶栏时把竖向滚轮转给对应内容区，避免出现滚不动的死区。
+function onLibraryWheel(event) {
+  if ((!containedShelfScroll.value && !containedSettingsScroll.value) || event.ctrlKey) return;
+  if (!event.deltaY || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+  const scroller = containedSettingsScroll.value ? libraryColumnRef.value : libraryScrollRef.value;
+  const target = event.target;
+  if (!scroller || scroller.scrollHeight <= scroller.clientHeight + 1) return;
+  if (!(target instanceof Element)) return;
+  if (containedSettingsScroll.value ? target.closest('.library-main-column.is-settings') : target.closest('.library-scroll')) return;
+  const sidebar = target.closest('.sidenav');
+  if (sidebar && sidebar.scrollHeight > sidebar.clientHeight + 1) return;
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? scroller.clientHeight : 1;
+  scroller.scrollTop += event.deltaY * unit;
+}
+const settingsDetailOpen = ref(false);
+const bookDetailRef = shallowRef(null);
+const bookDetailOpen = ref(false);
+
+useScrollBounce(libraryScrollRef);
+
+const readerPhase = ref('shelf');
+const readerOpening = computed(() => readerPhase.value === 'loading' || readerPhase.value === 'reveal');
+const readerLoadingRef = shallowRef(null);
+const readerRevealMask = shallowRef(null);
+const readerLoadingBook = shallowRef(null);
+const readerOpeningFrame = shallowRef(null);
+const readerPreparing = ref(false);
+const readerLoadingError = ref('');
+const readerLoadingPhase = computed(() => readerLoadingError.value ? 'error' : 'loading');
+const READER_OPEN_TIMEOUT = 15000;
+// 漫画（尤其几千页的条漫压缩包）重新打开时要重建页清单并解码首屏，
+// 固定 15 秒容易在慢设备上被判成「无法加载这本书」。
+const MANGA_OPEN_TIMEOUT = 60000;
+let loadingGuardTimer;
+let readerOpenController;
+let readerDataReady = false;
+
+function bookById(id) { return shelf.library.find(item => item.id === id) || null; }
+
+const relinkError = ref('');
+const relinking = ref(false);
+
+async function relinkReaderBook() {
+  const book = readerLoadingBook.value;
+  if (!book || relinking.value || importProgress.isRunning || nativeImportPending) return;
+  relinkError.value = '';
+  relinking.value = true;
+  nativeImportPending = true;
+  try {
+    if (await relinkBookSource(book) && readerLoadingBook.value === book) await retryReaderOpen();
+  } catch (err) {
+    if (!isNativeImportCancelled(err)) relinkError.value = t('无法重新定位：{0}', { 0: err?.message || t('请检查本地存档') });
+  } finally {
+    relinking.value = false;
+    nativeImportPending = false;
+  }
+}
+
+async function manageBookStorage(id) {
+  const book = bookById(id);
+  if (!book || book.remote || importProgress.isRunning || nativeImportPending) return;
+  const action = await askShelfDialog({
+    kind: 'move',
+    title: t('书籍存储'),
+    message: book.title,
+    options: [
+      { value: 'relink', title: t('重新定位原文件') },
+      { value: 'keep', title: t('保留自动存档到 HOMURA') }
+    ]
+  });
+  if (!action || nativeImportPending) return;
+  nativeImportPending = true;
+  let error;
+  try {
+    if (action === 'relink') await relinkBookSource(book);
+    else if (!await keepSmartArchive(book)) error = t('这本书还没有自动生成的阅读存档。');
+    shelf.touchBook(book);
+  } catch (err) {
+    if (!isNativeImportCancelled(err)) error = t('无法更新书籍存储：{0}', { 0: err?.message || t('请检查本地存档') });
+  } finally {
+    nativeImportPending = false;
+  }
+  if (error && !bookDetailOpen.value) shelf.error = error;
+  return error;
+}
+
+function openBookDetail(id, cover, trigger) {
+  if (bookDetailBlocked.value || bookDetailOpen.value || pendingShelfDialog.value) return;
+  importMenuOpen.value = false;
+  shelfFilterOpen.value = false;
+  bookDetailRef.value?.open(id, cover, trigger);
+}
+
+function onBookDetailChange(open) {
+  bookDetailOpen.value = open;
+  if (open && activeNav.value === 'settings') activeNav.value = libraryView.value;
+}
+
+function clearLoadingGuard() {
+  window.clearTimeout(loadingGuardTimer);
+}
+
+function failReaderOpen(message) {
+  readerOpenController?.abort();
+  clearLoadingGuard();
+  readerOpeningFrame.value = null;
+  readerLoadingError.value = message || t('无法加载这本书，请重试。');
+  if (reader.currentBook || reader.openingBook) reader.closeReader();
+}
+
+function maybeRevealReader() {
+  if (readerPhase.value !== 'loading' || readerLoadingError.value || !reader.currentBook) return;
+  if (!readerOpeningFrame.value || !readerDataReady) return;
+  clearLoadingGuard();
+  readerPhase.value = 'reveal';
+}
+
+async function onReaderFirstFrame(book, ready, cover) {
+  if (readerPhase.value !== 'loading' || readerLoadingError.value || book !== reader.currentBook) return;
+  if (!ready || reader.openError) {
+    failReaderOpen(reader.openError);
+    return;
+  }
+  const signal = readerOpenController?.signal;
+  if (!signal) return;
+  await waitForOpeningPaint(signal);
+  if (signal.aborted || readerPhase.value !== 'loading' || book !== reader.currentBook) return;
+  const mask = readerRevealMask.value;
+  if (!mask) return;
+  const knownCover = book.type === 'manga' && !hasCustomBookCover(bookById(book.id) || book)
+    && (!book.format || book.format === 'images' || book.format === 'cbz' || book.format === 'pdf');
+  readerOpeningFrame.value = { mask, cover, knownCover };
+  maybeRevealReader();
+}
+
+function finishReaderReveal() {
+  if (readerPhase.value !== 'reveal') return;
+  readerPhase.value = 'reader';
+  reader.resumeOpeningPagination();
+  readerOpeningFrame.value = null;
+  readerLoadingBook.value = null;
+}
+
+async function openBookWithTransition(id, coverSource) {
+  if (readerOpening.value || reader.currentBook) return;
+  const book = bookById(id);
+  if (!book) return;
+  readerLoadingBook.value = book;
+  await loadReaderBook(coverSource);
+}
+
+async function loadReaderBook(coverSource) {
+  const book = readerLoadingBook.value;
+  if (!book) return;
+  readerOpenController?.abort();
+  readerOpenController = new AbortController();
+  const { signal } = readerOpenController;
+  clearLoadingGuard();
+  relinkError.value = '';
+  readerLoadingError.value = '';
+  readerOpeningFrame.value = null;
+  readerPreparing.value = false;
+  readerDataReady = false;
+  readerPhase.value = 'loading';
+  requestBookCover(book);
+  const openTimeout = book?.type === 'manga' ? MANGA_OPEN_TIMEOUT : READER_OPEN_TIMEOUT;
+  loadingGuardTimer = window.setTimeout(() => failReaderOpen(), openTimeout);
+  try {
+    await nextTick();
+    if (signal.aborted) return;
+    await readerLoadingRef.value?.flyCoverFrom(coverSource);
+    if (signal.aborted) return;
+    await waitForOpeningPaint(signal);
+    if (signal.aborted) return;
+    const opened = await reader.openBook(book.id, {
+      onPreparing: () => { if (!signal.aborted) readerPreparing.value = true; },
+      deferPagination: true
+    });
+    if (signal.aborted) return;
+    if (!opened || reader.openError) {
+      failReaderOpen(reader.openError);
+      return;
+    }
+    readerDataReady = true;
+    maybeRevealReader();
+  } catch (err) {
+    if (signal.aborted) return;
+    console.warn('[HOMURA] 打开书籍失败', err);
+    failReaderOpen(reader.openError);
+  }
+}
+
+function retryReaderOpen() {
+  if (readerLoadingError.value) return loadReaderBook();
+}
+
+function cancelReaderOpen() {
+  readerOpenController?.abort();
+  clearLoadingGuard();
+  readerPhase.value = 'shelf';
+  readerOpeningFrame.value = null;
+  readerLoadingBook.value = null;
+  readerLoadingError.value = '';
+  if (reader.currentBook || reader.openingBook) reader.closeReader();
+  else reader.clearOpenError();
+}
+
+// 书架视图状态
+const query = ref('');
+const typeFilter = ref('all');
+// 书架顶部的作品类型切换：把「小说 / 漫画」直接摆出来，不必再进筛选面板。
+const shelfTypeOptions = [
+  { value: 'all', label: '全部' },
+  { value: 'manga', label: '漫画' },
+  { value: 'novel', label: '小说' }
+];
+const sortKey = computed({ get: () => shelf.sortKey, set: value => { shelf.sortKey = value; } });
+const shelfHomeRequest = ref(0);
+const libraryView = ref('shelf');
+const favoritesOnly = computed(() => libraryView.value === 'favorite');
+const favoriteBooks = computed(() => shelf.library.filter(book => book.favorite));
+const activeCollection = computed(() => activeNav.value === 'shelf' ? shelf.collections.find(item => item.id === shelf.activeCollectionId) || null : null);
+const headerTitle = computed(() => {
+  if (activeNav.value === 'favorite') return t('收藏');
+  if (activeNav.value === 'recent') return t('最近');
+  return activeCollection.value?.title || t('书架');
+});
+const desktopIslandVisible = computed(() => (
+  (activeNav.value !== 'settings' && !bookDetailOpen.value)
+  || importProgress.status !== 'idle'
+  || updates.updateDialogOpen
+  || updates.hasNewRelease
+  || updates.hasPendingInstall
+  || !!pendingDuplicate.value
+  || !!pendingShelfDialog.value
+));
+const bookDetailBlocked = computed(() => readerOpening.value || !!reader.currentBook
+  || !!pendingDuplicate.value || updates.changelogOpen || updates.updateDialogOpen);
+const SPLASH_MIN_DURATION = 720;
+let uninstallProgressFlushHooks;
+
+const nativePredictiveBackSupported = useAndroidBackExit(reader, () => {
+  // 加载页期间按返回 → 取消加载、退回书架（此时阅读器还没接管返回）
+  if (readerOpening.value && !reader.currentBook) {
+    cancelReaderOpen();
+    return true;
+  }
+  if (pendingShelfDialog.value) {
+    if (pendingShelfDialog.value.returnToImportMenu) backToImportMenu();
+    else resolveShelfDialog();
+    return true;
+  }
+  if (pendingDuplicate.value) {
+    resolveImport();
+    return true;
+  }
+  if (updates.changelogOpen) { updates.closeChangelog(); return true; }
+  if (isCompact.value && updates.updateDialogOpen) {
+    updates.closeUpdateDialog();
+    return true;
+  }
+  if (bookDetailRef.value?.dismissBack()) return true;
+  if (activeNav.value === 'settings') {
+    if (settingsViewRef.value?.dismissBack()) return true;
+    activeNav.value = 'shelf';
+    scrollAppToTop('smooth');
+    return true;
+  }
+  if (importMenuOpen.value) {
+    importMenuOpen.value = false;
+    return true;
+  }
+  if (shelfFilterOpen.value) {
+    shelfFilterOpen.value = false;
+    return true;
+  }
+  if (isCompact.value && importProgress.status !== 'idle' && importProgress.expanded) {
+    importProgress.toggleExpanded(false);
+    return true;
+  }
+  if (bookShelfRef.value?.selecting) {
+    bookShelfRef.value.closeSelection();
+    return true;
+  }
+  if (shelf.activeCollectionId) { shelf.activeCollectionId = activeCollection.value?.parentId ?? null; return true; }
+  return false;
+}, {
+  enabled: () => !bookDetailBlocked.value && !pendingShelfDialog.value
+    && !!predictiveDetail()?.canUsePredictiveBack(),
+  handle: event => predictiveDetail()?.onPredictiveBack(event)
+});
+
+function predictiveDetail() {
+  if (bookDetailOpen.value) return bookDetailRef.value;
+  if (activeNav.value === 'settings') return settingsViewRef.value;
+  return null;
+}
+
+watch(isCompact, () => { importMenuOpen.value = false; });
+watch(pendingShelfDialog, request => {
+  if (request?.returnToImportMenu) importMenuOpen.value = false;
+});
+watch(() => [settings.smartStorageEnabled, settings.smartStorageBudgetMb], () => scheduleSmartStorage(), { immediate: true });
+watch(() => importProgress.status, status => {
+  if (status !== 'idle') importMenuOpen.value = false;
+});
+
+watch(() => reader.currentBook, book => {
+  if (book) {
+    shelfFilterOpen.value = false;
+    return;
+  }
+  if (readerPhase.value === 'reader') readerPhase.value = 'shelf';
+});
+
+function backToImportMenu() {
+  if (!pendingShelfDialog.value?.returnToImportMenu) return;
+  importMenuOpen.value = true;
+  resolveShelfDialog();
+}
+
+async function createCollection() {
+  const parentId = activeCollection.value?.id;
+  const title = await askShelfDialog({
+    kind: 'name', title: t('新建书库'),
+    returnToImportMenu: true,
+    initialName: availableCollectionName(t('新建书库'), shelf.collections, parentId),
+    validate: name => collectionNameError(name, shelf.collections, null, parentId)
+  });
+  if (title === null) return;
+  try { await shelf.createCollection(title, parentId); } catch (err) { console.warn('[HOMURA] 新建书库失败', err); }
+}
+
+async function renameActiveCollection() {
+  const item = activeCollection.value;
+  if (!item) return;
+  const title = await askShelfDialog({
+    kind: 'name',
+    intent: 'rename',
+    title: t('重命名书库'),
+    initialName: item.title,
+    validate: name => collectionNameError(name, shelf.collections, item.id, item.parentId)
+  });
+  if (title === null) return;
+  try {
+    await shelf.renameCollection(item.id, title);
+  } catch (err) {
+    shelf.error = err.message || t('重命名书库失败，请重试');
+    console.warn('[HOMURA] 重命名书库失败', err);
+  }
+}
+
+const visibleBooks = useShelfBooks({
+  books: () => favoritesOnly.value ? favoriteBooks.value : shelf.library,
+  category: () => typeFilter.value,
+  query: () => query.value,
+  sortKey: () => sortKey.value,
+  progress: () => shelf.progressMap
+});
+
+const shelfImportActive = computed(() => (
+  activeNav.value === 'shelf' && !activeCollection.value && !query.value.trim()
+  && typeFilter.value === 'all' && importProgress.isRunning && !importProgress.targetId
+));
+
+const shelfSwipeEnabled = computed(() => isCompact.value && activeNav.value !== 'settings' && !favoritesOnly.value
+  && (!!shelf.library.length || shelfImportActive.value)
+  && !readerOpening.value && !reader.currentBook && !bookDetailOpen.value
+  && !bookShelfRef.value?.selecting && !shelfFilterOpen.value && !importMenuOpen.value
+  && !pendingShelfDialog.value && !pendingDuplicate.value
+  && !updates.updateDialogOpen && !updates.changelogOpen
+  && !(importProgress.status !== 'idle' && importProgress.expanded));
+
+useShelfSwipe(libraryScrollRef, {
+  value: typeFilter,
+  values: shelfTypeOptions.map(option => option.value),
+  enabled: () => shelfSwipeEnabled.value,
+  context: () => [activeNav.value, shelf.activeCollectionId, query.value, sortKey.value]
+});
+
+// Tauri 的 Activity 结果回调只有一个槽位，文件与文件夹选择不能同时启动。
+let nativeImportPending = false;
+
+async function openFilePicker() {
+  if (importProgress.isRunning || nativeImportPending) return;
+  const mode = importMode.value;
+  const nativeImport = canUseNativeImport();
+  if (nativeImport) {
+    nativeImportPending = true;
+    try {
+      await importer.pickNativeFiles({ offerCollection: isCompact.value, mode });
+      return;
+    } catch (err) {
+      if (isNativeImportCancelled(err)) return;
+      if (mode === 'reference') {
+        console.warn('[HOMURA] 原位置入库选择失败', err);
+        shelf.error = t('无法读取原位置。请重新选择，或在「导入偏好」中关闭「原位置入库」后重试。');
+        return;
+      }
+      if (!shouldFallbackNativeImport(err) || err?.nativeSavedCount > 0) {
+        console.warn('[HOMURA] 原生文件选择失败', err);
+        shelf.error = err?.nativeSavedCount > 0
+          ? t('部分文件已导入，其余文件读取失败，请选择剩余文件')
+          : t('读取所选文件失败，请重新选择');
+        return;
+      }
+      console.warn('[HOMURA] 原生文件选择不可用，回退浏览器选择器', err);
+    } finally {
+      nativeImportPending = false;
+    }
+  }
+  if (hasFileSystemAccess) {
+    importer.pickFilesViaFSA({ offerCollection: isCompact.value, retainHandle: !nativeImport });
+    return;
+  }
+  fileInput.value && fileInput.value.click();
+}
+
+async function openFolderPicker() {
+  if (importProgress.isRunning || nativeImportPending || !canPickFolder) return;
+  if (isCompact.value) importMenuOpen.value = false;
+  if (canUseNativeImport()) {
+    const mode = importMode.value;
+    nativeImportPending = true;
+    try {
+      await importer.pickNativeFolder(mode);
+      return;
+    } catch (err) {
+      if (isNativeImportCancelled(err)) return;
+      if (mode === 'reference') {
+        shelf.error = t('无法读取原位置。请重新选择，或在「导入偏好」中关闭「原位置入库」后重试。');
+        return;
+      }
+      if (isAndroid || !shouldFallbackNativeImport(err)) {
+        console.warn('[HOMURA] 原生文件夹导入失败', err);
+        shelf.error = t('读取所选文件夹失败，请重新选择');
+        return;
+      }
+      console.warn('[HOMURA] 桌面原生文件夹选择不可用，回退浏览器选择器', err);
+    } finally {
+      nativeImportPending = false;
+    }
+  }
+  await openBrowserFolderPicker();
+}
+
+async function openBrowserFolderPicker() {
+  try {
+    if (window.showDirectoryPicker) {
+      await importer.pickFolderViaFSA();
+      return;
+    }
+    folderInput.value?.click();
+  } catch (err) {
+    console.warn('[HOMURA] 浏览器文件夹导入失败', err);
+    shelf.error = t('读取所选文件夹失败，请重新选择');
+  }
+}
+
+async function onFileChange(event) {
+  const input = event.target;
+  try {
+    await importer.handleFiles(input.files, { offerCollection: isCompact.value, folderSelection: input.hasAttribute('webkitdirectory') });
+  } finally {
+    input.value = '';
+  }
+}
+
+function pickFiles() {
+  if (isCompact.value) importMenuOpen.value = false;
+  openFilePicker();
+}
+
+function retryFailedImport() {
+  return importer.retryFailed()?.catch(err => {
+    console.warn('[HOMURA] 重试导入中断', err);
+  });
+}
+
+// 设置是一级页面；书架 / 最近 / 收藏复用书库筛选状态。
+function onRailNav(key) {
+  if (!['shelf', 'recent', 'favorite', 'settings'].includes(key)) return;
+  // 「最近」被隐藏时不再作为可进入的目标（深链、快捷键都不该跳过去）。
+  if (key === 'recent' && settings.hideRecentTab) return;
+  if (bookDetailRef.value?.leaveDetail(() => onRailNav(key))) return;
+  if (activeNav.value === 'settings') {
+    if (key === 'settings') return;
+    if (settingsViewRef.value?.leaveDetail(() => onRailNav(key))) return;
+  }
+  importMenuOpen.value = false;
+  shelfFilterOpen.value = false;
+  activeNav.value = key;
+  if (key === 'settings') {
+    scrollAppToTop('smooth');
+    return;
+  }
+  libraryView.value = key;
+  shelfHomeRequest.value++;
+  shelf.activeCollectionId = null;
+  query.value = '';
+  typeFilter.value = 'all';
+  if (key === 'recent') sortKey.value = 'progress';
+  else sortKey.value = 'title';
+  scrollAppToTop('smooth');
+}
+
+// 打开开关时如果正停在「最近」，直接回落到书架，避免留在看不见的页面上。
+watch(() => settings.hideRecentTab, hidden => {
+  if (hidden && activeNav.value === 'recent') onRailNav('shelf');
+});
+
+// 全屏：F 快捷键与阅读器顶栏按钮共用 ui.toggleFullscreen()
+// 走 Tauri 原生窗口全屏（Windows 的 WebView2 不接管网页全屏）；浏览器调试环境回退标准 Fullscreen API
+// 切换后的窗口焦点由 Rust 端监听窗口事件恢复，见 src-tauri/src/lib.rs
+function onFullscreenKeydown(e) {
+  if (document.querySelector('dialog[open]')) return;
+  // 书架页支持 Cmd/Ctrl + F 一键呼出搜索框
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'f') {
+    if (!reader.currentBook && !readerOpening.value && !bookDetailOpen.value && !bookShelfRef.value?.selecting && activeNav.value !== 'settings') {
+      e.preventDefault();
+      libraryHeaderRef.value?.openSearch?.();
+    }
+    return;
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key.toLowerCase() !== 'f') return;
+  if (e.target && ['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
+  e.preventDefault();
+  ui.toggleFullscreen();
+}
+
+function onShelfEscape(event) {
+  if (event.defaultPrevented || event.isComposing || !bookShelfRef.value?.selecting) return;
+  event.preventDefault();
+  bookShelfRef.value.closeSelection();
+}
+
+async function dismissStartupSplash(onRemoved) {
+  const splash = document.getElementById('homura-splash');
+  if (!splash) {
+    onRemoved();
+    return;
+  }
+
+  const startedAt = window.__HOMURA_SPLASH_STARTED_AT__ || performance.now();
+  const remaining = Math.max(0, SPLASH_MIN_DURATION - (performance.now() - startedAt));
+  if (remaining > 0) {
+    await new Promise(resolve => window.setTimeout(resolve, remaining));
+  }
+
+  // 先在不透明的遮罩下恢复滚动条占位，避免书架在淡出结束时突然变窄。
+  document.documentElement.classList.remove('homura-splashing');
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  splash.classList.add('is-leaving');
+  splash.setAttribute('aria-hidden', 'true');
+
+  let removed = false;
+  const removeSplash = () => {
+    if (removed) return;
+    removed = true;
+    splash.remove();
+    onRemoved();
+  };
+  splash.addEventListener('transitionend', event => {
+    if (event.target === splash && event.propertyName === 'opacity') removeSplash();
+  });
+  // prefers-reduced-motion 下没有 transitionend，用定时器兜底
+  window.setTimeout(removeSplash, 240);
+}
+
+function restoreSettingsFromHistory(event) {
+  if (activeNav.value !== 'settings' && readSettingsSection(event.state)) activeNav.value = 'settings';
+}
+
+onMounted(async () => {
+  window.addEventListener('popstate', restoreSettingsFromHistory);
+  let savedTheme = 'orchid';
+  let savedMode = 'light';
+  try {
+    savedTheme = localStorage.getItem('homura_theme_color') || 'orchid';
+    savedMode = localStorage.getItem('homura_surface_mode') || 'light';
+  } catch (e) {}
+
+  theme.setThemeColor(savedTheme);
+  theme.setSurfaceMode(savedMode, true);
+
+  reader.measurerEl = measurerRef.value;
+  window.addEventListener('keydown', onFullscreenKeydown);
+  // 关窗 / 切后台时兜底刷写进度，防止防抖窗口内的最后一次翻页丢失
+  uninstallProgressFlushHooks = installProgressFlushHooks(reader, shelf);
+
+  try {
+    // 书架上一次导入的作品会从 IndexedDB 里恢复；第一次使用才放示例书
+    await shelf.loadLibrary();
+  } finally {
+    await dismissStartupSplash(shelf.scheduleCoverOptimization);
+  }
+  void useSyncStore().initialize().catch(() => {});
+});
+
+onBeforeUnmount(() => {
+  readerOpenController?.abort();
+  forgetBookCovers();
+  uninstallProgressFlushHooks?.();
+  clearLoadingGuard();
+  window.removeEventListener('keydown', onFullscreenKeydown);
+  window.removeEventListener('popstate', restoreSettingsFromHistory);
+});
+</script>

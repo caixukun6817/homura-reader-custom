@@ -1,0 +1,54 @@
+{
+  "identifier": "default",
+  "description": "HOMURA 主窗口默认权限",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "allow-webdav-read",
+    "allow-native-commands",
+    "core:app:allow-exit",
+    "android-toast:default",
+    "android-predictive-back:default",
+    "android-archive:default",
+    "android-system-bars:default",
+    "android-volume-keys:default",
+    "dialog:allow-open",
+    "fs:default",
+    "fs:allow-appcache-read-recursive",
+    "fs:allow-appdata-read-recursive",
+    "fs:allow-appdata-meta-recursive",
+    "fs:allow-appdata-write-recursive",
+    {
+      "identifier": "fs:scope",
+      "deny": [
+        "$APPDATA",
+        "$APPDATA/homura-native-references.json",
+        "$APPDATA/.homura-native-references.json.tmp",
+        "$APPDATA/homura-webdav-credentials.json",
+        "$APPDATA/.homura-webdav-credentials.json.tmp",
+        "$APPDATA/homura-metadata",
+        "$APPDATA/homura-metadata/**"
+      ]
+    },
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://*" },
+        { "url": "http://*" },
+        {
+          "url": "https://github.com/Leon-Ning-san/HomuraReader"
+        },
+        {
+          "url": "https://github.com/Leon-Ning-san/HomuraReader/*"
+        }
+      ]
+    },
+    "core:window:allow-set-theme",
+    "core:window:allow-start-dragging",
+    "core:window:allow-set-background-color",
+    "core:window:allow-set-fullscreen",
+    "core:window:allow-is-fullscreen",
+    "core:window:allow-set-focus",
+    "core:webview:allow-set-webview-background-color"
+  ]
+}

@@ -1,0 +1,311 @@
+<template>
+  <MobileBottomSheet
+    ref="sheet"
+    reader
+    inline-tabs
+    :open="tocOpen"
+    panel-id="reader-toc-drawer"
+    title-id="reader-toc-title"
+    :title="t('目录')"
+    :close-label="t('关闭目录')"
+    body-class="reader-toc-scroll"
+    @close="ui.closeToc()"
+    @cancel="ui.closeToc()"
+    @opened="scrollCurrentIntoView"
+  >
+    <template v-if="reader.currentCollection" #status>
+      <ReaderDrawerTabs v-model="activeTab" :options="tabs" id-prefix="reader-toc" :label="t('目录分类')" />
+    </template>
+
+    <section
+      v-show="activeTab === 'book'"
+      id="reader-toc-panel-book"
+      class="md-drawer-tab-panel"
+      :role="reader.currentCollection ? 'tabpanel' : undefined"
+      :aria-labelledby="reader.currentCollection ? 'reader-toc-tab-book' : 'reader-toc-title'"
+    >
+      <div class="reader-toc-summary">
+        <MdIcon :name="pdfOutline.length || !isManga ? 'toc' : 'auto_stories'" :size="18" />
+        <div><h3 :title="reader.currentBook?.title">{{ reader.currentBook?.title }}</h3><p>{{ tocSubtitle }}</p></div>
+      </div>
+      <nav v-if="pdfOutline.length" class="reader-toc-card reader-toc-list" :aria-label="t('PDF 书签目录')">
+        <button
+          v-for="(entry, idx) in pdfOutline"
+          :key="idx"
+          type="button"
+          @click="jumpTo((entry.page || 1) - 1)"
+          class="md-drawer-list-item"
+          :class="{ 'is-active': idx === currentPdfEntryIndex }"
+          :style="{ paddingInlineStart: `${12 + entry.depth * 16}px` }"
+          :title="entry.title"
+          :aria-current="idx === currentPdfEntryIndex ? 'page' : undefined"
+        >
+          <span class="md-drawer-item-label">{{ entry.title }}</span>
+          <MdIcon v-if="idx === currentPdfEntryIndex" class="reader-toc-current" name="auto_stories" :size="18" />
+        </button>
+      </nav>
+
+      <nav v-else-if="isManga && groups.length" class="reader-toc-card reader-toc-list" :aria-label="t('章节目录')">
+        <button
+          v-for="group in groups"
+          :key="group.key"
+          type="button"
+          @click="onGroupClick(group)"
+          class="md-drawer-list-item"
+          :class="{ 'is-active': isCurrentChapter(group) }"
+          :title="group.title"
+          :aria-current="isCurrentChapter(group) ? 'true' : undefined"
+        >
+          <span class="md-drawer-item-label">{{ group.title }}</span>
+          <span class="md-drawer-item-meta">{{ t('{0} 页', { 0: group.end - group.index + 1 }) }}</span>
+          <MdIcon v-if="isCurrentChapter(group)" class="reader-toc-current" name="auto_stories" :size="18" />
+        </button>
+      </nav>
+
+      <nav v-else-if="isManga" class="reader-toc-card reader-toc-pages md-toc-grid" :aria-label="t('漫画页码')">
+        <button
+          v-for="(_page, idx) in reader.activePages"
+          :key="idx"
+          type="button"
+          @click="jumpTo(idx)"
+          class="md-toc-page"
+          :class="{ 'is-active': idx === reader.currentIndex }"
+          :aria-label="t('跳转到第 {0} 页', { 0: idx + 1 })"
+          :aria-current="idx === reader.currentIndex ? 'page' : undefined"
+        >{{ idx + 1 }}</button>
+      </nav>
+
+      <nav v-else class="reader-toc-card reader-toc-list" :aria-label="t('章节目录')">
+        <button
+          v-for="group in groups"
+          :key="group.key"
+          type="button"
+          @click="jumpTo(group.index)"
+          class="md-drawer-list-item"
+          :class="{ 'is-active': isCurrentChapter(group) }"
+          :title="group.title"
+          :aria-current="isCurrentChapter(group) ? 'true' : undefined"
+        >
+          <span class="md-drawer-item-label">{{ group.title }}</span>
+          <MdIcon v-if="isCurrentChapter(group)" class="reader-toc-current" name="auto_stories" :size="18" />
+        </button>
+        <p v-if="groups.length === 0" class="reader-toc-empty">{{ t('暂无章节信息') }}</p>
+      </nav>
+    </section>
+
+    <section
+      v-if="reader.currentCollection"
+      v-show="activeTab === 'collection'"
+      id="reader-toc-panel-collection"
+      class="md-drawer-tab-panel"
+      role="tabpanel"
+      aria-labelledby="reader-toc-tab-collection"
+    >
+      <div class="reader-toc-summary">
+        <MdIcon name="collections_bookmark" :size="18" />
+        <div><h3 :title="reader.currentCollection.title">{{ reader.currentCollection.title }}</h3><p>{{ t('{0} 本 · 按书库顺序阅读', { 0: reader.collectionBooks.length }) }}</p></div>
+      </div>
+      <nav class="reader-toc-card reader-toc-list" :aria-label="t('本书库书本顺序')">
+        <ol>
+          <li v-for="(book, index) in reader.collectionBooks" :key="book.id">
+            <button
+              type="button"
+              class="md-drawer-list-item"
+              :class="{ 'is-active': book.id === reader.currentBook?.id }"
+              :aria-current="book.id === reader.currentBook?.id ? 'true' : undefined"
+              :aria-label="t('打开书库书本：{0}{1}', { 0: book.title, 1: book.id === reader.currentBook?.id ? t('，正在阅读') : '' })"
+              :disabled="reader.openingBook"
+              :title="book.title"
+              @click="openBook(book.id)"
+            >
+              <span class="md-drawer-item-index" aria-hidden="true">{{ String(index + 1).padStart(2, '0') }}</span>
+              <span class="md-drawer-item-label">{{ book.title }}</span>
+              <MdIcon v-if="book.id === reader.currentBook?.id" class="reader-toc-current" name="auto_stories" :size="18" />
+            </button>
+          </li>
+        </ol>
+      </nav>
+    </section>
+  </MobileBottomSheet>
+</template>
+
+<script setup lang="ts">
+import { elementUiScale } from '../services/uiScale.ts';
+import { computed, nextTick, ref, useTemplateRef, watch } from 'vue';
+import { useReaderStore } from '../stores/reader.ts';
+import { useUiStore } from '../stores/ui.ts';
+import MobileBottomSheet from './MobileBottomSheet.vue';
+import ReaderDrawerTabs from './ReaderDrawerTabs.vue';
+import MdIcon from './MdIcon.vue';
+import type { ReaderPage } from '../types.ts';
+import { useI18n } from '../composables/useI18n.ts';
+
+const { t } = useI18n();
+
+const reader = useReaderStore();
+const ui = useUiStore();
+const tocOpen = computed(() => ui.tocOpen);
+const sheet = useTemplateRef<InstanceType<typeof MobileBottomSheet>>('sheet');
+const activeTab = ref('book');
+const tabs = [
+  { value: 'book', label: '目录' },
+  { value: 'collection', label: '书库' }
+];
+
+const isManga = computed(() => reader.currentBook?.type === 'manga' || reader.currentBook?.format === 'pdf');
+
+// PDF 自带书签优先作为目录；没有书签时仍回落到页码网格
+const pdfOutline = computed(() => {
+  if (reader.currentBook?.format !== 'pdf') return [];
+  return (reader.currentBook.outline || []).filter(entry => entry.page != null);
+});
+
+const currentPdfEntryIndex = computed(() => {
+  const page = reader.currentIndex + 1;
+  let current = -1;
+  pdfOutline.value.forEach((entry, index) => {
+    if (entry.page != null && entry.page <= page) current = index;
+  });
+  return current;
+});
+
+// 小说分页后同一章节可能跨多页，这里按 chapterIndex 聚合成目录条目
+const groups = computed(() => {
+  // 漫画按话分目录后同样有 chapterIndex，也要能在目录里按章跳转；
+  // PDF 只用书签/页码，不参与章节聚合，避免把 PDF 页误当成章节。
+  if (!reader.currentBook || reader.currentBook.format === 'pdf') return [];
+  // 漫画按章加载时，activePages 里只有当前章：目录要列出全书章节并支持跨章切换。
+  if (isManga.value && reader.canSwitchMangaChapter) {
+    const chapters = (reader.currentBook.chapters || []) as Array<{ title?: string; pageCount?: number }>;
+    return chapters.map((chapter, index) => ({
+      key: index,
+      title: String(chapter?.title || t('第 {0} 章', { 0: index + 1 })),
+      index: 0,
+      end: Math.max(0, Number(chapter?.pageCount) - 1),
+      chapterSwitch: index
+    }));
+  }
+  // 漫画没有章节信息时必须回落到页码网格，不能把所有页当成「第 1 章」。
+  if (isManga.value && !reader.activePages.some((page: ReaderPage) => page.chapterIndex != null)) return [];
+  // 同一章被旧版兜底逻辑切成多段时 chapterIndex 不同、标题相同：
+  // 目录里按「标题 + 连续性」合并回一条，避免同名章节刷屏。
+  const groups: Array<{ key: number; title: string; index: number; end: number }> = [];
+  reader.activePages.forEach((page: ReaderPage, idx) => {
+    const key = page.chapterIndex != null ? page.chapterIndex : 0;
+    const title = page.chapterTitle || page.title || t('第 {0} 章', { 0: key + 1 });
+    const last = groups[groups.length - 1];
+    if (last && last.title === title && last.end === idx - 1) {
+      last.end = idx;
+      return;
+    }
+    groups.push({ key, title, index: idx, end: idx });
+  });
+  return groups;
+});
+
+const tocSubtitle = computed(() => {
+  const pages = reader.activePages.length;
+  if (pdfOutline.value.length) return t('{0} 条目录 · {1} 页', { 0: pdfOutline.value.length, 1: pages });
+  if (isManga.value) return groups.value.length
+    ? t('{0} 章 · {1} 页', { 0: groups.value.length, 1: pages })
+    : t('{0} 页', { 0: pages });
+  return t('{0} 章 · {1} 页', { 0: groups.value.length, 1: pages });
+});
+
+function isCurrentChapter(group: { index: number; end: number; chapterSwitch?: number }) {
+  // 漫画按章加载：高亮的是「当前所在章」，看的是切章索引而不是页号。
+  if (typeof group.chapterSwitch === 'number') {
+    return group.chapterSwitch === reader.mangaChapterIndex;
+  }
+  return reader.currentIndex >= group.index && reader.currentIndex <= group.end;
+}
+
+// 打开目录时把当前章 / 当前页滚到可视区中间，省去手动翻找
+function scrollCurrentIntoView() {
+  const body = sheet.value?.body;
+  const active = body?.querySelector<HTMLElement>(`#reader-toc-panel-${activeTab.value} [aria-current]`);
+  if (!body || !active) return;
+  const bodyRect = body.getBoundingClientRect();
+  const activeRect = active.getBoundingClientRect();
+  const offset = body.scrollTop + (activeRect.top - bodyRect.top - (bodyRect.height - activeRect.height) / 2) / elementUiScale(body);
+  body.scrollTop = Math.max(0, offset);
+}
+
+watch(tocOpen, open => {
+  if (open) activeTab.value = 'book';
+});
+
+watch(activeTab, async () => {
+  if (!ui.tocOpen) return;
+  await nextTick();
+  const body = sheet.value?.body;
+  if (body) body.scrollTop = 0;
+  scrollCurrentIntoView();
+});
+
+watch(() => reader.currentCollection?.id, id => {
+  if (!id) activeTab.value = 'book';
+});
+
+function jumpTo(index: number) {
+  reader.jumpToPage(index);
+  ui.closeToc();
+}
+
+// 漫画按章加载时，点目录条目是「切到那一章」，不是页内跳转。
+function onGroupClick(group: { index: number; chapterSwitch?: number }) {
+  if (typeof group.chapterSwitch === 'number') {
+    void reader.switchMangaChapter(group.chapterSwitch);
+    ui.closeToc();
+    return;
+  }
+  jumpTo(group.index);
+}
+
+async function openBook(id: string) {
+  if (id === reader.currentBook?.id || await reader.openCollectionBook(id)) ui.closeToc();
+}
+</script>
+
+<style scoped>
+:global(.md-mobile-sheet-body.reader-toc-scroll:last-child) {
+  padding: 0 18px max(20px, var(--homura-ui-safe-bottom));
+  scrollbar-color: var(--md-outline-variant) transparent;
+}
+.reader-toc-summary {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 2px 12px 18px;
+  color: var(--md-on-surface-variant);
+}
+.reader-toc-summary > svg { flex: none; margin-top: 2px; }
+.reader-toc-summary > div { min-width: 0; }
+.reader-toc-summary h3 {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--md-on-surface);
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.reader-toc-summary p { margin-top: 5px; font-size: 11px; line-height: 1.6; }
+.reader-toc-card { border-radius: 26px; background: var(--md-surface); color: var(--md-on-surface); }
+.reader-toc-list { padding: 8px; }
+.reader-toc-list .md-drawer-list-item { min-height: 60px; gap: 10px; border-radius: 20px; padding: 14px 12px; }
+.reader-toc-list .md-drawer-item-label { font-weight: 500; line-height: 1.65; overflow-wrap: anywhere; }
+.reader-toc-list .md-drawer-item-index { min-width: 20px; text-align: left; }
+.reader-toc-list .is-active .md-drawer-item-label { font-weight: 600; }
+.reader-toc-current { flex: none; }
+.reader-toc-list button:disabled { opacity: 0.5; cursor: default; }
+.reader-toc-list button:focus-visible,
+.reader-toc-pages button:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
+.reader-toc-pages { padding: 14px; }
+.reader-toc-pages .md-toc-page { min-width: 0; }
+.reader-toc-empty { padding: 32px 16px; color: var(--md-on-surface-variant); font-size: 13px; text-align: center; }
+@media (prefers-reduced-motion: reduce) {
+  .reader-toc-list button, .reader-toc-pages button { transition: none; }
+}
+</style>

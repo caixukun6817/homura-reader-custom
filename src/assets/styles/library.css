@@ -1,0 +1,699 @@
+    /* ==========================================================================
+       5. MD3 基础组件（rail / FAB / 卡片网格 / sheet 动效）
+       ========================================================================== */
+
+    /* Filter Chip：32px 视觉高度，48px 触摸目标；选中态使用 secondary-container */
+    .md-filter-chip {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      height: 48px;
+      min-height: 48px;
+      padding: 0 12px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      box-shadow: none;
+      color: var(--md-on-surface);
+      font-size: 13px;
+      font-weight: 500;
+      line-height: 1;
+      white-space: nowrap;
+      transition:
+        color 200ms cubic-bezier(0.2, 0, 0, 1);
+    }
+    .md-filter-chip::before {
+      content: '';
+      position: absolute;
+      inset: 8px 0;
+      z-index: 0;
+      border-radius: 8px;
+      background: transparent;
+      box-shadow: inset 0 0 0 1px var(--md-outline-variant);
+      transition:
+        background-color 200ms cubic-bezier(0.2, 0, 0, 1),
+        box-shadow 200ms cubic-bezier(0.2, 0, 0, 1);
+    }
+    .md-filter-chip > * {
+      position: relative;
+      z-index: 1;
+    }
+    .md-filter-chip > svg {
+      width: 18px;
+      height: 18px;
+      flex: none;
+    }
+    .md-filter-chip.is-selected {
+      color: var(--md-on-secondary-container);
+    }
+    .md-filter-chip.is-selected::before {
+      background: var(--md-secondary-container);
+      box-shadow: none;
+    }
+    @media (hover: hover) and (pointer: fine) {
+      .md-filter-chip:hover::before {
+        background: color-mix(in oklab, var(--md-on-surface) 8%, transparent);
+      }
+      .md-filter-chip.is-selected:hover::before {
+        background: color-mix(in oklab, var(--md-secondary-container) 92%, var(--md-on-secondary-container));
+      }
+    }
+    .md-filter-chip:active::before {
+      background: color-mix(in oklab, var(--md-on-surface) 12%, transparent);
+    }
+    .md-filter-chip.is-selected:active::before {
+      background: color-mix(in oklab, var(--md-secondary-container) 86%, var(--md-on-secondary-container));
+    }
+    .md-filter-chip:focus-visible {
+      outline: none;
+    }
+    .md-filter-chip:focus-visible::before {
+      box-shadow: inset 0 0 0 2px var(--md-primary);
+    }
+
+    /* Menu：small shape 8px，容器 surface-container，条目 48px */
+    .md-menu {
+      padding: 4px;
+      overflow: hidden;
+      border-radius: 8px;
+      background: var(--md-surface-container);
+      color: var(--md-on-surface);
+      box-shadow:
+        0 2px 6px -2px color-mix(in oklab, var(--md-shadow-color-soft) 24%, transparent),
+        0 8px 24px -12px color-mix(in oklab, var(--md-shadow-color-soft) 36%, transparent);
+    }
+    .md-menu-label {
+      padding: 8px 12px 4px;
+      color: var(--md-on-surface-variant);
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.4;
+    }
+    .md-menu-item {
+      display: flex;
+      align-items: center;
+      width: 100%;
+      min-height: 48px;
+      padding: 0 12px;
+      gap: 12px;
+      border: 0;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--md-on-surface);
+      font-size: 13px;
+      font-weight: 500;
+      line-height: 1.35;
+      text-align: left;
+      transition: background-color 200ms cubic-bezier(0.2, 0, 0, 1);
+    }
+    .md-menu-item > svg {
+      width: 20px;
+      height: 20px;
+      flex: none;
+    }
+    .md-menu-item > svg:not(.md-menu-check) {
+      color: var(--md-on-surface-variant);
+    }
+    .md-menu-item .md-menu-check {
+      color: var(--md-primary);
+    }
+    @media (hover: hover) and (pointer: fine) {
+      .md-menu-item:hover {
+        background: color-mix(in oklab, var(--md-on-surface) 8%, transparent);
+      }
+    }
+    .md-menu-item:active {
+      background: color-mix(in oklab, var(--md-on-surface) 12%, transparent);
+    }
+
+    /* 书架网格：手机 3 列；桌面随可用宽度提升密度，避免窄桌面把书卡压成条 */
+    .md-shelf-grid {
+      --md-shelf-gap: var(--md-space-150);
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: var(--md-shelf-gap);
+      padding: var(--md-space-200) var(--md-space-200) 0;
+    }
+    /* 768–899 仍使用底部导航，但信息密度要接近桌面，避免三列巨卡 */
+    @media (min-width: 768px) and (max-width: 899px) {
+      .md-shelf-grid {
+        --md-shelf-gap: var(--md-space-200);
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        padding-inline: var(--md-space-250);
+      }
+    }
+    @media (min-width: 900px) {
+      .md-shelf-grid {
+        --md-shelf-gap: var(--md-space-200);
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        padding: var(--md-space-200) 28px 0;
+      }
+    }
+    @media (min-width: 1080px) {
+      .md-shelf-grid {
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+      }
+    }
+    @media (min-width: 1280px) {
+      .md-shelf-grid {
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+      }
+    }
+    /* 超大屏加密度，避免书卡被拉成相框 */
+    @media (min-width: 1600px) {
+      .md-shelf-grid {
+        --md-shelf-gap: var(--md-space-300);
+        grid-template-columns: repeat(8, minmax(0, 1fr));
+        padding-inline: 36px;
+      }
+    }
+
+    /* 继续阅读特色卡：手机整行，平板与桌面跨三列 */
+    .md-featured-cell {
+      grid-column: span 3;
+    }
+
+    /* ==========================================================================
+       MD3 Cards — 12px medium shape。Filled 为书架默认卡型，
+       hover 只叠加状态层与柔光投影，避免移动鼠标命中区。
+       Featured 是应用内的 tonal 特色卡，沿用同一套几何与交互语言。
+       ========================================================================== */
+    .md-card {
+      position: relative;
+      isolation: isolate;
+      overflow: hidden;
+      border-radius: 12px;
+      background-color: var(--md-surface-highest);
+      color: var(--md-on-surface);
+      box-shadow: none;
+      -webkit-touch-callout: none;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+    .md-card--filled { background-color: var(--md-surface-highest); }
+    .md-card--outlined {
+      border: 1px solid var(--md-outline-variant);
+      background-color: var(--md-surface);
+    }
+    .md-card--elevated {
+      background-color: var(--md-surface-low);
+      box-shadow: var(--md-elevation-level1);
+    }
+    .md-card--featured {
+      background-color: var(--md-primary-container);
+      color: var(--md-on-primary-container);
+    }
+    .md-card:focus-visible,
+    .md-card:has(:focus-visible) {
+      outline: 2px solid var(--md-primary);
+      outline-offset: 2px;
+    }
+    .md-shelf-card {
+      --md-shelf-cover-ratio: 348 / 512;
+      --md-shelf-cover-radius: clamp(12px, 2.9vw, 16px);
+      color: var(--md-on-surface);
+      -webkit-touch-callout: none;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+    @media (hover: hover) and (pointer: fine) {
+      .md-shelf-card:not(.is-touch-dragging):hover {
+        z-index: 1;
+      }
+    }
+    .md-shelf-card.is-touch-dragging { opacity: 0.38; transform: scale(0.96); }
+
+    .md-shelf-cover {
+      position: relative;
+      overflow: hidden;
+      /* 封面外框有确定尺寸，跳过内部绘制时仍保留真实网格行高。 */
+      content-visibility: auto;
+      aspect-ratio: var(--md-shelf-cover-ratio);
+      border-radius: var(--md-shelf-cover-radius);
+      background: var(--md-secondary-container);
+      color: var(--md-on-secondary-container);
+    }
+
+    .md-shelf-open:focus-visible {
+      outline: none;
+    }
+
+    .md-shelf-cover::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      z-index: 3;
+      border: 2px solid transparent;
+      border-radius: inherit;
+      pointer-events: none;
+    }
+
+    .md-shelf-card:has(> .md-shelf-open:focus-visible) .md-shelf-cover::after,
+    .md-shelf-cover.is-selected::after {
+      border-color: var(--md-primary);
+    }
+
+    .md-shelf-cover-image,
+    .md-shelf-cover-fallback {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+
+    .md-shelf-cover-image {
+      object-fit: cover;
+    }
+
+    .md-shelf-cover-fallback {
+      display: grid;
+      place-items: center;
+      padding: 12px;
+    }
+
+    .md-shelf-cover-title {
+      min-width: 0;
+      max-width: 100%;
+      font-family: 'Songti SC', 'Noto Serif CJK SC', var(--font-display, serif);
+      font-size: clamp(13px, 3.2vw, 16px);
+      font-weight: 650;
+      line-height: 1.48;
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+      .md-shelf-card {
+        padding-bottom: 18px;
+        overflow-clip-margin: 16px;
+      }
+
+      .md-shelf-open {
+        cursor: pointer;
+      }
+
+      .md-shelf-card::before {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: var(--md-shelf-cover-radius);
+        background: color-mix(in oklab, var(--md-surface-container) 55%, var(--md-surface));
+        opacity: 0;
+        pointer-events: none;
+      }
+
+      .md-shelf-caption {
+        position: relative;
+        block-size: 2lh;
+      }
+
+      .md-shelf-card:not(.is-touch-dragging):hover::before {
+        opacity: 1;
+      }
+
+      .md-shelf-card:not(.is-touch-dragging):hover .md-shelf-cover {
+        box-shadow: 0 5px 14px color-mix(in oklab, var(--md-shadow-color-soft) 48%, transparent);
+      }
+    }
+
+    @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+      .md-shelf-card::before {
+        transition: opacity 200ms var(--md-ease-emphasized);
+      }
+
+      .md-shelf-cover {
+        transition: box-shadow 200ms var(--md-ease-emphasized);
+      }
+    }
+
+    .md-shelf-caption {
+      margin: 7px 2px 0;
+      font-size: clamp(11px, 2.6vw, 13px);
+      font-weight: 650;
+      line-height: 1.38;
+    }
+
+    .md-shelf-cover-title,
+    .md-shelf-caption {
+      text-align: center;
+      text-wrap: balance;
+      overflow-wrap: anywhere;
+    }
+
+    .md-library-text-button, .md-library-tonal-button {
+      min-height: 44px;
+      padding: 8px 16px;
+      border-radius: 22px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--md-primary);
+      transition: background-color 200ms cubic-bezier(0.2, 0, 0, 1);
+    }
+    .md-library-text-button:hover { background: color-mix(in oklab, var(--md-primary) 8%, transparent); }
+    .md-library-tonal-button { background: var(--md-secondary-container); color: var(--md-on-secondary-container); }
+    .md-library-tonal-button:hover { background: color-mix(in oklab, var(--md-secondary-container) 92%, var(--md-on-secondary-container)); }
+    .md-library-text-button:disabled, .md-library-tonal-button:disabled { opacity: 0.45; }
+
+    /* 灵动胶囊与手机 sheet 共用的内容语法：一个主行动胶囊固定在右下角。 */
+    .md-surface-kicker {
+      margin: 0 0 4px;
+      color: var(--md-primary);
+      font-family: var(--font-mono, ui-monospace), SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      line-height: 1.4;
+    }
+    .md-surface-title {
+      margin: 0;
+      color: var(--md-on-surface);
+      font-size: 22px;
+      font-weight: 680;
+      letter-spacing: -0.025em;
+      line-height: 1.24;
+    }
+    .md-surface-subtitle {
+      margin: 6px 0 0;
+      color: var(--md-on-surface-variant);
+      font-size: 13px;
+      line-height: 1.55;
+    }
+    .md-surface-actionbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 20px;
+      padding-top: 16px;
+      border-top: 0.5px solid color-mix(in oklab, var(--md-outline-variant) 82%, transparent);
+    }
+    .md-surface-actionbar > .md-surface-action {
+      margin-left: auto;
+    }
+    .md-surface-aux {
+      display: flex;
+      min-width: 0;
+      align-items: center;
+      gap: 4px;
+      margin-right: auto;
+    }
+    .md-surface-text-button {
+      display: inline-flex;
+      min-height: 48px;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 0 16px;
+      border: 0;
+      border-radius: 999px;
+      background: transparent;
+      color: var(--md-primary);
+      font-size: 13px;
+      font-weight: 650;
+      line-height: 1.2;
+      transition:
+        background-color var(--md-duration-short) var(--md-ease-emphasized),
+        color var(--md-duration-short) var(--md-ease-emphasized);
+    }
+    .md-surface-action {
+      display: inline-flex;
+      min-width: 104px;
+      height: 56px;
+      flex: none;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 0 20px;
+      border: 0;
+      border-radius: 28px;
+      font-size: 13px;
+      font-weight: 680;
+      line-height: 1.2;
+      white-space: nowrap;
+      box-shadow:
+        0 2px 4px -2px color-mix(in oklab, var(--md-shadow-color-soft) 28%, transparent),
+        0 6px 16px -8px color-mix(in oklab, var(--md-shadow-color-soft) 38%, transparent);
+      transition:
+        background-color var(--md-duration-short) var(--md-ease-emphasized),
+        color var(--md-duration-short) var(--md-ease-emphasized),
+        transform var(--md-duration-short) var(--md-ease-emphasized);
+    }
+    .md-surface-action > svg {
+      width: 19px;
+      height: 19px;
+      flex: none;
+    }
+    .md-surface-action.is-import {
+      background: var(--md-primary-container);
+      color: var(--md-on-primary-container);
+    }
+    .md-surface-action.is-primary {
+      background: var(--md-primary);
+      color: var(--md-on-primary);
+    }
+    .md-surface-action.is-tonal {
+      background: var(--md-secondary-container);
+      color: var(--md-on-secondary-container);
+    }
+    .md-surface-action.is-danger {
+      background: var(--md-error);
+      color: var(--md-on-error);
+    }
+    .md-surface-action:disabled,
+    .md-surface-text-button:disabled {
+      opacity: 0.38;
+      cursor: default;
+    }
+    @media (hover: hover) and (pointer: fine) {
+      .md-surface-text-button:hover:not(:disabled) {
+        background: color-mix(in oklab, var(--md-primary) 8%, transparent);
+      }
+      .md-surface-action:not(:disabled):hover {
+        transform: translateY(-1px);
+      }
+      .md-surface-action.is-primary:hover:not(:disabled) {
+        background: color-mix(in oklab, var(--md-primary) 92%, var(--md-on-primary));
+      }
+      .md-surface-action.is-tonal:hover:not(:disabled) {
+        background: color-mix(in oklab, var(--md-secondary-container) 92%, var(--md-on-secondary-container));
+      }
+      .md-surface-action.is-danger:hover:not(:disabled) {
+        background: color-mix(in oklab, var(--md-error) 92%, var(--md-on-error));
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .md-surface-text-button,
+      .md-surface-action {
+        transition: none;
+      }
+    }
+
+    .md-collection-stack {
+      position: relative;
+      aspect-ratio: var(--md-shelf-cover-ratio);
+    }
+    .md-collection-stack::before,
+    .md-collection-stack::after {
+      content: '';
+      position: absolute;
+      inset: 0 10% 10%;
+      border-radius: var(--md-shelf-cover-radius);
+      background: var(--md-secondary-container);
+      pointer-events: none;
+    }
+    .md-collection-stack::after {
+      inset: 1.5% 6% 6%;
+      background: color-mix(in oklab, var(--md-secondary-container) 84%, var(--md-on-secondary-container));
+    }
+    .md-collection-stack > .md-shelf-cover {
+      position: absolute;
+      inset: 3.2% 0 0;
+      z-index: 1;
+      aspect-ratio: auto;
+    }
+    .md-collection-badges {
+      position: absolute;
+      inset: 2.5% 3.2% auto;
+      display: flex;
+      justify-content: space-between;
+      gap: 4px;
+      font-size: clamp(10px, 2.3vw, 12px);
+      font-weight: 650;
+      line-height: 1.3;
+      pointer-events: none;
+    }
+    .md-collection-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      min-width: 0;
+      border-radius: clamp(5px, 1.4vw, 8px);
+      padding: 3px 5px;
+      background: color-mix(in oklab, var(--md-on-surface) 86%, transparent);
+      color: var(--md-surface);
+      white-space: nowrap;
+    }
+    .md-collection-badge svg { flex: none; }
+    .md-collection-badge-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .md-collection-drop {
+      position: absolute;
+      inset: auto 6px 7px;
+      border-radius: 8px;
+      padding: 5px;
+      background: var(--md-primary-container);
+      color: var(--md-on-primary-container);
+      text-align: center;
+      font-size: 11px;
+      font-weight: 650;
+    }
+    .md-collection-card.is-drop-target .md-shelf-cover::after {
+      border: 3px solid var(--md-primary);
+    }
+    .md-library-text-button.is-drop-target { background: var(--md-primary-container); color: var(--md-on-primary-container); }
+    .md-cover-icon-badge {
+      display: grid;
+      flex: none;
+      width: clamp(17px, 13%, 36px);
+      aspect-ratio: 1;
+      place-items: center;
+      border-radius: 36%;
+      background: var(--md-on-surface);
+      color: var(--md-surface);
+    }
+    .md-cover-icon-badge svg {
+      width: 65%;
+      height: 65%;
+    }
+
+    .md-select-badge {
+      position: absolute;
+      z-index: 2;
+      inset: 2.2% 3.2% auto auto;
+      pointer-events: none;
+    }
+
+    .md-shelf-cover.is-selected::after {
+      box-shadow: inset 0 0 0 1px var(--md-surface);
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .md-shelf-card.is-selecting .md-shelf-cover {
+        transition: box-shadow 200ms var(--md-ease-emphasized), transform 160ms var(--md-ease-spring);
+      }
+      .md-shelf-card.is-selecting:has(> .md-shelf-open:active) .md-shelf-cover {
+        transform: scale(.97);
+        transition: box-shadow 200ms var(--md-ease-emphasized), transform 80ms var(--md-ease-emphasized);
+      }
+      .md-select-badge-enter-active {
+        transition: opacity 160ms ease, transform 160ms var(--md-ease-spring);
+      }
+      .md-select-badge-leave-active {
+        transition: opacity 160ms ease, transform 160ms var(--md-ease-emphasized);
+      }
+      .md-select-badge-enter-from,
+      .md-select-badge-leave-to {
+        opacity: 0;
+        transform: scale(.7);
+      }
+      .md-select-badge.is-selected {
+        animation: md-select-pop 150ms ease-out;
+      }
+      @keyframes md-select-pop {
+        0% { scale: .9; }
+        55% { scale: 1.13; }
+        100% { scale: 1; }
+      }
+    }
+
+    /* 触摸长按拖动时保持拖动光标 */
+    .md-touch-dragging { cursor: grabbing; }
+    /* MD3 状态层：hover 8%，focus / pressed 10%，不做位移与悬浮投影。 */
+    .md-card::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      z-index: 5;
+      border-radius: inherit;
+      background: var(--md-on-surface);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 200ms cubic-bezier(0.2, 0, 0, 1);
+    }
+    .md-card--featured::after { background: var(--md-on-primary-container); }
+    @media (hover: hover) and (pointer: fine) {
+      .md-card:hover::after { opacity: 0.08; }
+    }
+    .md-card:focus-visible::after,
+    .md-card:has(:focus-visible)::after,
+    .md-card:active::after {
+      opacity: 0.10;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .md-filter-chip,
+      .md-filter-chip::before,
+      .md-menu-item,
+      .md-card,
+      .md-card::after {
+        transition: none;
+      }
+    }
+
+    /* 主行动 FAB：桌面右下角 / 手机上浮于底部导航之上 */
+    .md-fab-pos {
+      position: fixed;
+      right: 28px;
+      bottom: 26px;
+      z-index: 40;
+    }
+    @media (max-width: 899px) {
+      .md-fab-pos {
+        position: absolute;
+        right: 18px;
+        bottom: calc(5rem + var(--homura-safe-bottom, env(safe-area-inset-bottom, 0px)));
+      }
+    }
+
+    /* 手机悬浮胶囊底栏预留高度（64px 栏高 + 24px 呼吸位） */
+    .md-bottom-nav-space {
+      padding-bottom: calc(5.5rem + var(--homura-safe-bottom, env(safe-area-inset-bottom, 0px)));
+    }
+
+    .md-scrim {
+      background: color-mix(in oklab, var(--md-shadow-color) 32%, transparent);
+    }
+    .md-scrim-soft {
+      background: color-mix(in oklab, var(--md-shadow-color) 30%, transparent);
+    }
+
+/* 书架顶部的作品类型切换：小说 / 漫画直接摆出来，替代原来占位的「继续阅读」大卡片。
+   保持与书架网格同宽同边距，视觉上是一条轻量的分类条。 */
+.shelf-type-switch {
+  display: flex;
+  justify-content: center;
+  padding: 4px 16px 12px;
+}
+.shelf-type-switch > .md-segmented {
+  --md-segmented-color: var(--md-on-surface);
+  --md-segmented-selected-bg: var(--md-secondary-container);
+  --md-segmented-selected-color: var(--md-on-secondary-container);
+  width: min(100%, 360px);
+}
+.shelf-type-switch .md-segmented-option {
+  min-height: 40px;
+}
+@media (min-width: 900px) {
+  .shelf-type-switch {
+    justify-content: flex-start;
+    padding: 4px 28px 12px;
+  }
+  .shelf-type-switch > .md-segmented {
+    width: 320px;
+  }
+}
+@media (max-width: 899px) {
+  .shelf-type-switch .md-segmented-option {
+    min-height: 44px;
+  }
+}
